@@ -285,9 +285,3 @@ void escape_to_root_for_adb_root(void)
     }
     commit_creds(cred);
 }
-
-/* SUSFS v2.4.0 compatibility bridge for KernelSU Next legacy. */
-bool susfs_is_current_ksu_domain(void)
-{
-	return is_ksu_domain();
-}
