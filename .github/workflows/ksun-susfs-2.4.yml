@@ -39,6 +39,13 @@ jobs:
           set -euo pipefail
           curl -fL --retry 3 "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" -o /tmp/ksun-setup.sh
           bash /tmp/ksun-setup.sh legacy
+          # Materialize the driver inside the kernel source tree (not a symlink).
+          if [ -L drivers/kernelsu ]; then rm drivers/kernelsu; fi
+          mkdir -p drivers/kernelsu
+          cp -a KernelSU-Next/kernel/. drivers/kernelsu/
+          test ! -L drivers/kernelsu
+          test -s drivers/kernelsu/Kconfig
+          test -s drivers/kernelsu/Makefile
           test -e drivers/kernelsu/Kconfig
           test -e drivers/kernelsu/Makefile
           grep -q 'obj-.*CONFIG_KSU.*kernelsu' drivers/Makefile
@@ -90,6 +97,27 @@ jobs:
           # GNU patch can relocate/fuzz context while still rejecting any unapplied hunk.
           patch --batch --forward --fuzz=5 -p1 < "$PATCH_FILE"
           ! find . -type f -name '*.rej' -print -quit | grep -q .
+          # This tree uses the fs_context API: port the legacy vfs_kern_mount
+          # hunk to vfs_create_mount(), where alloc_vfsmnt() now lives.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("fs/namespace.c")
+          s = p.read_text()
+          needle = '\tmnt = alloc_vfsmnt(fc->source ?: "none");'
+          replacement = '''#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+          \tif (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted) &&
+          \t    susfs_is_current_ksu_domain())
+          \t\tmnt = susfs_alloc_non_unshare_ksu_vfsmnt(fc->source ?: "none");
+          \telse
+          #endif
+          \tmnt = alloc_vfsmnt(fc->source ?: "none");'''
+          if 'susfs_alloc_non_unshare_ksu_vfsmnt(fc->source ?: "none")' not in s:
+              if s.count(needle) != 1:
+                  raise SystemExit("fs_context mount allocation insertion point is not unique")
+              s = s.replace(needle, replacement, 1)
+          p.write_text(s)
+          PY
+          grep -q 'susfs_alloc_non_unshare_ksu_vfsmnt(fc->source ?: "none")' fs/namespace.c
           test -f fs/susfs.c
           test -f include/linux/susfs.h
           test -f include/linux/susfs_def.h
