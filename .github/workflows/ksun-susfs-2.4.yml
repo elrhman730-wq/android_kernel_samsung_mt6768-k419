@@ -348,7 +348,7 @@ jobs:
           # DBGLOG can compile away its arguments in non-debug builds.
           replace_once(
               "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c",
-              "uint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */",
+              "uint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */\n\tuint32_t u4Status = WLAN_STATUS_SUCCESS;",
               "uint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */\n\tuint32_t u4Status = WLAN_STATUS_SUCCESS;\n\t(void)chip_id;",
               "WLAN chip_id debug-only reference"
           )
