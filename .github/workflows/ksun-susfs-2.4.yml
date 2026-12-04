@@ -381,6 +381,43 @@ jobs:
               "WLAN TX status debug-only raw words"
           )
 
+          # The vendor camera driver uses an empty parameter list, which
+          # is an old-style non-prototype declaration under -Wstrict-prototypes.
+          replace_once(
+              "drivers/misc/mediatek/imgsensor/src/common/v1/s5k4hayx_mipi_raw/s5k4hayxmipiraw_Sensor.c",
+              "void s5k4hayx_otp_off_setting()",
+              "void s5k4hayx_otp_off_setting(void)",
+              "S5K4HAYX OTP helper strict prototype"
+          )
+
+          # DBGLOG removes its arguments in this non-debug configuration.
+          # Keep these diagnostics unchanged while marking their locals used.
+          replace_once(
+              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c",
+              "\tuint8_t ucCurEcoVer = wlanGetEcoVersion(\n\t\t\t\t      prGlueInfo->prAdapter);",
+              "\tuint8_t ucCurEcoVer = wlanGetEcoVersion(\n\t\t\t\t      prGlueInfo->prAdapter);\n\t(void)ucCurEcoVer;",
+              "WLAN firmware ECO version debug-only local"
+          )
+          replace_once(
+              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c",
+              "\t\tchar *pucBssSubType =\n\t\t\tieee80211_is_beacon(prMgmtFrame->frame_control) ?\n\t\t\t\t\t\t\t  \"beacon\" : \"probe_resp\";",
+              "\t\tchar *pucBssSubType =\n\t\t\tieee80211_is_beacon(prMgmtFrame->frame_control) ?\n\t\t\t\t\t\t\t  \"beacon\" : \"probe_resp\";\n\t\t(void)pucBssSubType;",
+              "WLAN BSS subtype debug-only local"
+          )
+          replace_once(
+              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c",
+              "\tstruct WIFI_LINK_QUALITY_INFO *lq = &prAdapter->rLinkQualityInfo;",
+              "\tstruct WIFI_LINK_QUALITY_INFO *lq = &prAdapter->rLinkQualityInfo;\n\t(void)lq;",
+              "WLAN link-quality debug-only local"
+          )
+
+          assert "void s5k4hayx_otp_off_setting(void)" in Path(
+              "drivers/misc/mediatek/imgsensor/src/common/v1/s5k4hayx_mipi_raw/s5k4hayxmipiraw_Sensor.c"
+          ).read_text()
+          kal = Path("drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c").read_text()
+          for token in ("(void)ucCurEcoVer;", "(void)pucBssSubType;", "(void)lq;"):
+              assert token in kal, f"Missing WLAN unused-local fix: {token}"
+
           # These values are pointers on arm64. Keep the full address and use
           # the kernel's %p formatter instead of truncating pointers to u32.
           p = Path("drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c")
