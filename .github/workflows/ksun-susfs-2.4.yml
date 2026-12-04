@@ -45,7 +45,27 @@ jobs:
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig
           echo "KernelSU Next source linked:"
           git -C KernelSU-Next rev-parse --short HEAD
-          grep -R -n 'KernelSU Next' drivers/kernelsu 2>/dev/null | head -n 5 || true
+
+          # SUSFS 4.19 patch calls this KSUN SELinux-domain helper.
+          KSUN_SELINUX="KernelSU-Next/kernel/selinux/selinux.c"
+          grep -q 'bool susfs_is_current_ksu_domain(void)' "$KSUN_SELINUX" || cat >> "$KSUN_SELINUX" <<'EOF'
+
+          /* SUSFS 4.19 compatibility bridge for KernelSU Next. */
+          bool susfs_is_current_ksu_domain(void)
+          {
+              return is_ksu_domain();
+          }
+          EOF
+
+          # The 4.19 SUSFS patch initializes this work item but does not queue it.
+          # Queue it after KSUN's uid-transition umount handling.
+          SETUID_HOOK="KernelSU-Next/kernel/hook/setuid_hook.c"
+          grep -q 'extern struct work_struct susfs_extra_works;' "$SETUID_HOOK" || sed -i '1i #include <linux/workqueue.h>\nextern struct work_struct susfs_extra_works;' "$SETUID_HOOK"
+          grep -q 'schedule_work(&susfs_extra_works)' "$SETUID_HOOK" || sed -i '/ksu_handle_umount(old_uid, new_uid);/a\    schedule_work(&susfs_extra_works);' "$SETUID_HOOK"
+
+          grep -q 'susfs_is_current_ksu_domain' "$KSUN_SELINUX"
+          grep -q 'schedule_work(&susfs_extra_works)' "$SETUID_HOOK"
+          echo "KSUN/SUSFS integration hooks verified."
 
       - name: Apply SUSFS v2.4.0 Linux 4.19 patch (strict)
         shell: bash
@@ -126,6 +146,8 @@ jobs:
           scripts/config --file out/.config --enable KPROBES
           scripts/config --file out/.config --enable KPROBE_EVENTS
           scripts/config --file out/.config --enable KSU
+          scripts/config --file out/.config --disable KSU_KPROBES_HOOK
+          scripts/config --file out/.config --enable KSU_SYSCALL_TABLE_HOOK
           scripts/config --file out/.config --enable KSU_SUSFS
           scripts/config --file out/.config --enable KSU_SUSFS_SUS_PATH
           scripts/config --file out/.config --enable KSU_SUSFS_SUS_MOUNT
@@ -139,8 +161,171 @@ jobs:
           scripts/config --file out/.config --enable KSU_SUSFS_PRIORITY_UID_FILTER
           make O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- olddefconfig
           grep -E '^(CONFIG_KSU=|CONFIG_KPROBES=|CONFIG_KSU_SUSFS=|CONFIG_KSU_SUSFS_SUS_PATH=|CONFIG_KSU_SUSFS_SUS_MOUNT=|CONFIG_KSU_SUSFS_SUS_KSTAT=|CONFIG_KSU_SUSFS_SPOOF_UNAME=)' out/.config
-          grep -q '^CONFIG_KSU=y$' out/.config
-          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KSU=y
+          grep -q '^CONFIG_KPROBES=y$' out/.config
+
+      - name: Build kernel and modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- Image.gz dtbs modules
+          test -s out/arch/arm64/boot/Image.gz
+          test -s out/vmlinux
+          grep -a -q 'v2.4.0' out/vmlinux
+          echo "Kernel image and vmlinux built; SUSFS v2.4.0 string verified."
+
+      - name: Package AnyKernel3 ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -f AnyKernel3/Image AnyKernel3/Image.gz AnyKernel3/Image.gz-dtb
+          cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
+          cat > AnyKernel3/anykernel.sh <<'EOF'
+          #!/sbin/sh
+          properties() { '
+          kernel.string=Legion A13VE - KernelSU Next - SUSFS v2.4.0
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=0
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=a13ve
+          device.name2=SM-A137F
+          '; }
+          BLOCK=/dev/block/by-name/boot;
+          IS_SLOT_DEVICE=0;
+          RAMDISK_COMPRESSION=auto;
+          . tools/ak3-core.sh;
+          dump_boot;
+          write_boot;
+          EOF
+          chmod 0755 AnyKernel3/anykernel.sh
+          (cd AnyKernel3 && zip -r9 "../AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip" . -x '.git/*' '*.md' 'LICENSE')
+          test -s AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: A13VE-KSUN-SUSFS-2.4.0
+          path: |
+            AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+            out/arch/arm64/boot/Image.gz
+            out/.config
+            out/Module.symvers
+          if-no-files-found: error
+          retention-days: 14
+ out/.config
+          grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y
+          grep -q '^CONFIG_KPROBES=y$' out/.config
+
+      - name: Build kernel and modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- Image.gz-dtb modules
+          test -s out/arch/arm64/boot/Image.gz-dtb
+          test -s out/vmlinux
+          grep -a -q 'v2.4.0' out/vmlinux
+          echo "Kernel image and vmlinux built; SUSFS v2.4.0 string verified."
+
+      - name: Package AnyKernel3 ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -f AnyKernel3/Image AnyKernel3/Image.gz AnyKernel3/Image.gz-dtb
+          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/Image.gz-dtb
+          cat > AnyKernel3/anykernel.sh <<'EOF'
+          #!/sbin/sh
+          properties() {
+              kernel.string=Legion A13VE - KernelSU Next - SUSFS v2.4.0
+              do.devicecheck=0
+              do.modules=0
+              do.systemless=0
+              do.cleanup=1
+              do.cleanuponabort=0
+              device.name1=a13ve
+              device.name2=SM-A137F
+          }
+          block=/dev/block/by-name/boot
+          is_slot_device=0
+          ramdisk_compression=auto
+          . tools/ak3-core.sh
+          dump_boot
+          write_boot
+          EOF
+          chmod 0755 AnyKernel3/anykernel.sh
+          (cd AnyKernel3 && zip -r9 "../AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip" . -x '.git/*' '*.md' 'LICENSE')
+          test -s AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: A13VE-KSUN-SUSFS-2.4.0
+          path: |
+            AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+            out/arch/arm64/boot/Image.gz-dtb
+            out/.config
+            out/Module.symvers
+          if-no-files-found: error
+          retention-days: 14
+ out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y
+          grep -q '^CONFIG_KPROBES=y$' out/.config
+
+      - name: Build kernel and modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- Image.gz-dtb modules
+          test -s out/arch/arm64/boot/Image.gz-dtb
+          test -s out/vmlinux
+          grep -a -q 'v2.4.0' out/vmlinux
+          echo "Kernel image and vmlinux built; SUSFS v2.4.0 string verified."
+
+      - name: Package AnyKernel3 ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -f AnyKernel3/Image AnyKernel3/Image.gz AnyKernel3/Image.gz-dtb
+          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/Image.gz-dtb
+          cat > AnyKernel3/anykernel.sh <<'EOF'
+          #!/sbin/sh
+          properties() {
+              kernel.string=Legion A13VE - KernelSU Next - SUSFS v2.4.0
+              do.devicecheck=0
+              do.modules=0
+              do.systemless=0
+              do.cleanup=1
+              do.cleanuponabort=0
+              device.name1=a13ve
+              device.name2=SM-A137F
+          }
+          block=/dev/block/by-name/boot
+          is_slot_device=0
+          ramdisk_compression=auto
+          . tools/ak3-core.sh
+          dump_boot
+          write_boot
+          EOF
+          chmod 0755 AnyKernel3/anykernel.sh
+          (cd AnyKernel3 && zip -r9 "../AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip" . -x '.git/*' '*.md' 'LICENSE')
+          test -s AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: A13VE-KSUN-SUSFS-2.4.0
+          path: |
+            AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+            out/arch/arm64/boot/Image.gz-dtb
+            out/.config
+            out/Module.symvers
+          if-no-files-found: error
+          retention-days: 14
+ out/.config
           grep -q '^CONFIG_KPROBES=y$' out/.config
 
       - name: Build kernel and modules
