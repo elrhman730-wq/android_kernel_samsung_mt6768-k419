@@ -357,12 +357,8 @@ jobs:
           target = b"\t\treturn dentry;"
           normalized = []
           for line in lines:
-              if line.endswith(b"\\r\\n"):
-                  body, ending = line[:-2], b"\r\n"
-              elif line.endswith(b"\\n"):
-                  body, ending = line[:-1], b"\n"
-              else:
-                  body, ending = line, b""
+              body = line.rstrip(b"\r\n")
+              ending = line[len(body):]
               if body.rstrip(b" \t") == target:
                   normalized.append(target + ending)
               else:
