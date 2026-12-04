@@ -273,12 +273,17 @@ jobs:
           # matching atomic_long helper rather than atomic_inc_not_zero(atomic_t *).
           p = Path("kernel/cred.c")
           data = p.read_text()
-          wrong = "atomic_inc_not_zero(&((struct cred *)cred)->usage)"
+          import re
+          pattern = r"atomic_inc_not_zero(\\(&\\(\\(struct cred \\*\\)cred\\)->usage\\)\\)"
+          data, converted = re.subn(pattern, "atomic_long_inc_not_zero(&((struct cred *)cred)->usage)", data)
+          if converted == 0 and "atomic_long_inc_not_zero(&((struct cred *)cred)->usage)" not in data:
+              raise SystemExit("kernel/cred.c: get_task_cred refcount expression not found")
+          if converted not in (0, 2):
+              raise SystemExit(f"kernel/cred.c: expected 2 cred refcount conversions, got {converted}")
+          p.write_text(data)
           right = "atomic_long_inc_not_zero(&((struct cred *)cred)->usage)"
-          if right not in data:
-              if data.count(wrong) != 1:
-                  raise SystemExit("kernel/cred.c: expected exactly one get_task_cred atomic refcount call")
-              p.write_text(data.replace(wrong, right, 1))
+          if data.count(right) < 2:
+              raise SystemExit("kernel/cred.c: both get_task_cred branches must use atomic_long_inc_not_zero")
 
           # Ensure all compatibility fixes actually landed.
           assert right in Path("kernel/cred.c").read_text()
