@@ -362,6 +362,16 @@ jobs:
               "WLAN chip_id debug-only reference"
           )
 
+          # Raw TX status words are used only by DBGLOG arguments. Those
+          # arguments disappear in non-debug builds; mark the local as used
+          # without changing the diagnostic code path.
+          replace_once(
+              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/nic_tx.c",
+              "\t\t\tuint32_t *pu4RawTxs =\n\t\t\t\t(uint32_t *)&prTxDone->aucRawTxS[0];",
+              "\t\t\tuint32_t *pu4RawTxs =\n\t\t\t\t(uint32_t *)&prTxDone->aucRawTxS[0];\n\t\t\t(void)pu4RawTxs;",
+              "WLAN TX status debug-only raw words"
+          )
+
           # These values are pointers on arm64. Keep the full address and use
           # the kernel's %p formatter instead of truncating pointers to u32.
           p = Path("drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c")
@@ -391,6 +401,9 @@ jobs:
           ).read_text()
           assert "(void)chip_id;" in Path(
               "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c"
+          ).read_text()
+          assert "(void)pu4RawTxs;" in Path(
+              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/nic_tx.c"
           ).read_text()
           assert "DPMA_DRB_DATA_INFO(\"%p(%04d):" in data
           PY
