@@ -55,7 +55,7 @@ jobs:
           git -C KernelSU-Next rev-parse --short HEAD
 
           # SUSFS 4.19 patch calls this KSUN SELinux-domain helper.
-          KSUN_SELINUX="KernelSU-Next/kernel/selinux/selinux.c"
+          KSUN_SELINUX="drivers/kernelsu/selinux/selinux.c"
           grep -q 'bool susfs_is_current_ksu_domain(void)' "$KSUN_SELINUX" || cat >> "$KSUN_SELINUX" <<'EOF'
 
           /* SUSFS 4.19 compatibility bridge for KernelSU Next. */
@@ -67,10 +67,10 @@ jobs:
 
           # The 4.19 SUSFS patch initializes this work item but does not queue it.
           # Queue it after KSUN's uid-transition umount handling.
-          SETUID_HOOK="KernelSU-Next/kernel/hook/setuid_hook.c"
+          SETUID_HOOK="drivers/kernelsu/hook/setuid_hook.c"
           python3 - <<'PY'
           from pathlib import Path
-          p = Path("KernelSU-Next/kernel/hook/setuid_hook.c")
+          p = Path("drivers/kernelsu/hook/setuid_hook.c")
           s = p.read_text()
           if "extern struct work_struct susfs_extra_works;" not in s:
               s = "#include <linux/workqueue.h>\nextern struct work_struct susfs_extra_works;\n" + s
