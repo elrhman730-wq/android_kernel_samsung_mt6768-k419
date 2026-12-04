@@ -269,8 +269,8 @@ jobs:
                               ".anon_lock = page_lock_anon_vma_read_rwc,")
           p.write_text(data)
 
-          # struct cred::usage is atomic_long_t in this 4.19 tree; use the
-          # matching atomic_long helper rather than atomic_inc_not_zero(atomic_t *).
+          # struct cred::usage is atomic_long_t in this 4.19 tree. Use literal
+          # matching (not regex escaping) for both CONFIG_KDP_CRED branches.
           p = Path("kernel/cred.c")
           data = p.read_text()
           wrong = "atomic_inc_not_zero(&((struct cred *)cred)->usage)"
