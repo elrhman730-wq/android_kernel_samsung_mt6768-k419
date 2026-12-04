@@ -147,7 +147,10 @@ jobs:
         run: |
           set -euo pipefail
           export ARCH=arm64
-          make O=out a13ve_defconfig
+          # The kernel Makefile defaults to a bundled clang-r383902 path that is
+          # not present in this checkout. Select the installed LLVM toolchain
+          # for defconfig too, not only for the later kernel compile.
+          make O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu-- CROSS_COMPILE_ARM32=arm-linux-gnueabi- a13ve_defconfig
           scripts/config --file out/.config --enable KPROBES
           scripts/config --file out/.config --enable KPROBE_EVENTS
           scripts/config --file out/.config --enable KSU
