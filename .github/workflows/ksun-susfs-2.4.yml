@@ -349,22 +349,9 @@ jobs:
           replace_once(
               "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c",
               "uint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */",
-              "uint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */",
+              "uint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */\n\tuint32_t u4Status = WLAN_STATUS_SUCCESS;\n\t(void)chip_id;",
               "WLAN chip_id debug-only reference"
           )
-
-          # Keep this declaration-only section intact: the void-use must follow
-          # the final local declaration or older GNU89 kernel C rejects it.
-          p = Path("drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c")
-          data = p.read_text()
-          bad = "\tuint32_t chip_id = prChipInfo->chip_id;\n\t(void)chip_id;\n\t/* WLAN_STATUS status; */\n\tuint32_t u4Status = WLAN_STATUS_SUCCESS;"
-          good = "\tuint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */\n\tuint32_t u4Status = WLAN_STATUS_SUCCESS;\n\t(void)chip_id;"
-          if bad in data:
-              data = data.replace(bad, good, 1)
-              p.write_text(data)
-          if good not in data:
-              raise SystemExit("wlanSetChipEcoInfo: declaration ordering fix did not apply")
-          print("WLAN chip_id unused warning fixed after local declarations")
 
           # These values are pointers on arm64. Keep the full address and use
           # the kernel's %p formatter instead of truncating pointers to u32.
