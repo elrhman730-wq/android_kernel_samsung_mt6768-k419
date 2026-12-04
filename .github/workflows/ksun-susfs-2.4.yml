@@ -74,9 +74,551 @@ jobs:
           test -s drivers/kernelsu/Makefile
           grep -q 'obj-.*CONFIG_KSU.*kernelsu' drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig
-          grep -q 'bool susfs_is_current_ksu_domain(void)' drivers/kernelsu/selinux/selinux.c
-          grep -q 'schedule_work(&susfs_extra_works)' drivers/kernelsu/hook/setuid_hook.c
-          echo "Vendored KernelSU Next legacy source verified in drivers/kernelsu."
+          grep -q '^Commit: e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
+          echo "KSUN source files: $(find drivers/kernelsu -type f | wc -l)"
+          echo "KSUN source size: $(du -sh drivers/kernelsu | cut -f1)"
+
+      - name: Restore complete pinned KernelSU-Next UAPI directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The legacy KernelSU-Next repository stores its UAPI headers at the
+          # repository root. When only kernel/ is vendored into drivers/kernelsu,
+          # every header in that sibling uapi/ directory must be copied too.
+          KSUN_COMMIT="$(awk '/^Commit: / {print $2}' drivers/kernelsu/KSUN_VERSION)"
+          [[ "$KSUN_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid pinned KSUN commit"; exit 1; }
+          mkdir -p drivers/kernelsu/uapi
+          for header in app_profile.h feature.h ksu.h selinux.h sulog.h supercall.h; do
+            curl --fail --silent --show-error --location \
+              "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${KSUN_COMMIT}/uapi/${header}" \
+              -o "drivers/kernelsu/uapi/${header}"
+            test -s "drivers/kernelsu/uapi/${header}"
+          done
+          # Validate the exact public UAPI declarations needed by this pinned tree.
+          grep -Fq '#define KSU_APP_PROFILE_VER 4' drivers/kernelsu/uapi/app_profile.h
+          grep -Fq 'KSU_FEATURE_SHELL_SU_ADB_ONLY' drivers/kernelsu/uapi/feature.h
+          grep -Fq '#define KERNEL_SU_UAPI_VERSION 6' drivers/kernelsu/uapi/supercall.h
+          test "$(find drivers/kernelsu/uapi -maxdepth 1 -type f | wc -l)" -eq 6
+          echo "Restored all six UAPI headers from pinned KernelSU-Next commit ${KSUN_COMMIT}."
+          sha256sum drivers/kernelsu/uapi/*.h
+
+      - name: Apply SUSFS v2.4.0 Linux 4.19 patch (strict)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH_FILE="patches/susfs-4.19-v2.4.0.patch"
+          test -s "$PATCH_FILE"
+          grep -q 'SUSFS_VERSION "v2.4.0"' "$PATCH_FILE"
+          # This vendor 4.19 tree has shifted context. Permit only the bounded
+          # fuzz level observed in this tree, then validate semantic anchors below.
+          patch --batch --forward --fuzz=3 -p1 < "$PATCH_FILE"
+          ! find . -type f -name '*.rej' -print -quit | grep -q .
+          # This tree uses the fs_context API: port the legacy vfs_kern_mount
+          # hunk to vfs_create_mount(), where alloc_vfsmnt() now lives.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("fs/namespace.c")
+          s = p.read_text()
+          needle = '\tmnt = alloc_vfsmnt(fc->source ?: "none");'
+          replacement = '''#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+          \tif (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted) &&
+          \t    susfs_is_current_ksu_domain())
+          \t\tmnt = susfs_alloc_non_unshare_ksu_vfsmnt(fc->source ?: "none");
+          \telse
+          #endif
+          \tmnt = alloc_vfsmnt(fc->source ?: "none");'''
+          if 'susfs_alloc_non_unshare_ksu_vfsmnt(fc->source ?: "none")' not in s:
+              if s.count(needle) != 1:
+                  raise SystemExit("fs_context mount allocation insertion point is not unique")
+              s = s.replace(needle, replacement, 1)
+          p.write_text(s)
+
+          # The vendor file layout differs from upstream 4.19. The SUSFS patch's
+          # fuzzy hunk can land this flag at the wrong copy_flags-like statement.
+          # Normalize it, then add it only inside copy_mnt_ns(), where copy_flags
+          # is declared and consumed by copy_tree().
+          p = Path("fs/namespace.c")
+          s = p.read_text()
+          tab = chr(9)
+          nl = chr(10)
+          s = s.replace(tab + "copy_flags |= CL_COPY_MNT_NS;" + nl, "")
+          start = s.find("struct mnt_namespace *copy_mnt_ns(")
+          if start < 0:
+              raise SystemExit("copy_mnt_ns() not found")
+          end = s.find(nl + "}", start)
+          if end < 0:
+              raise SystemExit("copy_mnt_ns() end not found")
+          body = s[start:end]
+          anchor = tab + tab + "copy_flags |= CL_SHARED_TO_SLAVE | CL_UNPRIVILEGED;" + nl
+          if "copy_flags |= CL_COPY_MNT_NS;" not in body:
+              if body.count(anchor) != 1:
+                  raise SystemExit("copy_mnt_ns() SUSFS flag insertion point is not unique")
+              body = body.replace(anchor, anchor + "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT" + nl + tab + "copy_flags |= CL_COPY_MNT_NS;" + nl + "#endif" + nl, 1)
+          s = s[:start] + body + s[end:]
+          p.write_text(s)
+          PY
+          grep -q 'susfs_alloc_non_unshare_ksu_vfsmnt(fc->source ?: "none")' fs/namespace.c
+          grep -q -A2 'copy_flags |= CL_SHARED_TO_SLAVE | CL_UNPRIVILEGED;' fs/namespace.c
+          test -f fs/susfs.c
+          test -f include/linux/susfs.h
+          test -f include/linux/susfs_def.h
+          ! find . -type f -name '*.rej' -print -quit | grep -q .
+          grep -q '#define SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
+          echo "SUSFS v2.4.0 patch applied cleanly."
+
+      - name: Add SUSFS Kconfig options for the legacy driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat >> drivers/kernelsu/Kconfig <<'EOF'
+
+          menu "SUSFS (Non-GKI 4.19)"
+          config KSU_SUSFS
+              bool "SUSFS support"
+              depends on KSU
+              default y
+          config KSU_SUSFS_SUS_PATH
+              bool "SUSFS path hiding"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SUS_MOUNT
+              bool "SUSFS mount hiding"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SUS_KSTAT
+              bool "SUSFS kstat hiding"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SPOOF_UNAME
+              bool "SUSFS uname spoofing"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_ENABLE_LOG
+              bool "SUSFS logging"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+              bool "Hide KernelSU/SUSFS symbols"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+              bool "SUSFS cmdline spoofing"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_OPEN_REDIRECT
+              bool "SUSFS open redirect"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SUS_MAP
+              bool "SUSFS map hiding"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_PRIORITY_UID_FILTER
+              bool "SUSFS priority UID filter"
+              depends on KSU_SUSFS
+              default y
+          endmenu
+          EOF
+
+      - name: Fix legacy 4.19 API declarations and callback adapters
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new):
+              p = Path(path)
+              data = p.read_text()
+              if new in data:
+                  return
+              if data.count(old) != 1:
+                  raise SystemExit(f"{path}: expected one compatibility insertion point")
+              p.write_text(data.replace(old, new, 1))
+
+          # pidfd_get_pid() exists in kernel/pid.c but this vendor tree omitted
+          # its public declaration used by the backported BPF task-storage code.
+          replace_once(
+              "include/linux/pid.h",
+              "extern struct pid *find_get_pid(int nr);",
+              "extern struct pid *find_get_pid(int nr);\n"
+              "extern struct pid *pidfd_get_pid(int fd, unsigned int *flags);"
+          )
+
+          # fscrypt_symlink_getattr() is implemented/exported by fs/crypto/hooks.c
+          # but its declaration and !FS_ENCRYPTION stub are missing in this tree.
+          replace_once(
+              "include/linux/fscrypt.h",
+              "const char *fscrypt_get_symlink(struct inode *inode, const void *caddr,\n"
+              "\t\t\t\tunsigned int max_size,\n"
+              "\t\t\t\tstruct delayed_call *done);",
+              "const char *fscrypt_get_symlink(struct inode *inode, const void *caddr,\n"
+              "\t\t\t\tunsigned int max_size,\n"
+              "\t\t\t\tstruct delayed_call *done);\n"
+              "int fscrypt_symlink_getattr(const struct path *path, struct kstat *stat);"
+          )
+          replace_once(
+              "include/linux/fscrypt.h",
+              "static inline const char *fscrypt_get_symlink(struct inode *inode,\n"
+              "\t\t\t\t\t      const void *caddr,\n"
+              "\t\t\t\t\t      unsigned int max_size,\n"
+              "\t\t\t\t\t      struct delayed_call *done)\n"
+              "{\n"
+              "\treturn ERR_PTR(-EOPNOTSUPP);\n"
+              "}",
+              "static inline const char *fscrypt_get_symlink(struct inode *inode,\n"
+              "\t\t\t\t\t      const void *caddr,\n"
+              "\t\t\t\t\t      unsigned int max_size,\n"
+              "\t\t\t\t\t      struct delayed_call *done)\n"
+              "{\n"
+              "\treturn ERR_PTR(-EOPNOTSUPP);\n"
+              "}\n"
+              "static inline int fscrypt_symlink_getattr(const struct path *path, struct kstat *stat)\n"
+              "{\n"
+              "\treturn -EOPNOTSUPP;\n"
+              "}"
+          )
+
+          # The vendor rmap callback takes (page, rwc), while the exported
+          # page_lock_anon_vma_read() helper intentionally retains its one-arg ABI.
+          replace_once(
+              "mm/rmap.c",
+              "void page_unlock_anon_vma_read(struct anon_vma *anon_vma)",
+              "static struct anon_vma *page_lock_anon_vma_read_rwc(\n"
+              "\t\tstruct page *page, struct rmap_walk_control *rwc)\n"
+              "{\n"
+              "\t(void)rwc;\n"
+              "\treturn page_lock_anon_vma_read(page);\n"
+              "}\n\n"
+              "void page_unlock_anon_vma_read(struct anon_vma *anon_vma)"
+          )
+          p = Path("mm/rmap.c")
+          data = p.read_text()
+          data = data.replace(".anon_lock = page_lock_anon_vma_read,",
+                              ".anon_lock = page_lock_anon_vma_read_rwc,")
+          p.write_text(data)
+
+          # struct cred::usage is atomic_long_t in this 4.19 tree. Use literal
+          # matching (not regex escaping) for both CONFIG_KDP_CRED branches.
+          p = Path("kernel/cred.c")
+          data = p.read_text()
+          wrong = "atomic_inc_not_zero(&((struct cred *)cred)->usage)"
+          right = "atomic_long_inc_not_zero(&((struct cred *)cred)->usage)"
+          converted = data.count(wrong)
+          if converted:
+              if converted != 2:
+                  raise SystemExit(f"kernel/cred.c: expected 2 cred refcount calls, found {converted}")
+              data = data.replace(wrong, right)
+              p.write_text(data)
+          if data.count(right) < 2:
+              raise SystemExit("kernel/cred.c: both get_task_cred branches must use atomic_long_inc_not_zero")
+
+          # Avoid collision with the kernel array_size(a, b) macro in this vendor AEE file.
+          p = Path("drivers/misc/mediatek/aee/mrdump/mboot_params.c")
+          data = p.read_text()
+          old = "#define array_size(x) (sizeof(x) / sizeof((x)[0]))"
+          if old in data:
+              data = data.replace(old + chr(10), "", 1)
+              data = data.replace("array_size(", "ARRAY_SIZE(")
+              p.write_text(data)
+          if "array_size(" in data:
+              raise SystemExit("mboot_params.c: conflicting array_size macro/use remains")
+
+          # Match this tree API: vb2_prepare_buf(queue, media_device, buffer).
+          p = Path("drivers/media/v4l2-core/v4l2-mem2mem.c")
+          data = p.read_text()
+          old = "vb2_prepare_buf(vq, buf, NULL)"
+          new = "vb2_prepare_buf(vq, vdev->v4l2_dev->mdev, buf)"
+          if old in data:
+              if data.count(old) != 1:
+                  raise SystemExit("v4l2-mem2mem.c: expected one vb2_prepare_buf call")
+              data = data.replace(old, new, 1)
+              p.write_text(data)
+          if new not in data:
+              raise SystemExit("v4l2-mem2mem.c: corrected vb2_prepare_buf call missing")
+          # SUSFS 2.4.0's SELinux AVC audit hook references these two
+          # cached SIDs. The pinned KSUN legacy tree has its own SELinux
+          # cache_sid() but does not provide the SUSFS globals, so define and
+          # populate them from the active policy using the exact contexts
+          # consumed by the SUSFS AVC audit path.
+          p = Path("drivers/kernelsu/selinux/selinux.c")
+          data = p.read_text()
+          globals_anchor = "u32 ksu_file_sid __read_mostly = 0;\n"
+          globals_add = (
+              globals_anchor +
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "u32 susfs_ksu_sid __read_mostly = 0;\n"
+              "u32 susfs_priv_app_sid __read_mostly = 0;\n"
+              "#endif\n"
+          )
+          if "u32 susfs_ksu_sid" not in data:
+              if data.count(globals_anchor) != 1:
+                  raise SystemExit("KSUN SELinux SID globals insertion point is not unique")
+              data = data.replace(globals_anchor, globals_add, 1)
+
+          cache_anchor = (
+              "    err = security_secctx_to_secid(KSU_FILE_CONTEXT, strlen(KSU_FILE_CONTEXT),\n"
+              "                                   &ksu_file_sid);"
+          )
+          cache_add = (
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "    err = security_secctx_to_secid(KERNEL_SU_CONTEXT, strlen(KERNEL_SU_CONTEXT),\n"
+              "                                   &susfs_ksu_sid);\n"
+              "    if (err) {\n"
+              "        pr_warn(\"Failed to cache SUSFS KernelSU SID: %d\\n\", err);\n"
+              "        susfs_ksu_sid = 0;\n"
+              "    } else {\n"
+              "        pr_info(\"Cached SUSFS KernelSU SID: %u\\n\", susfs_ksu_sid);\n"
+              "    }\n"
+              "    err = security_secctx_to_secid(\"u:r:priv_app:s0:c512,c768\",\n"
+              "                                   strlen(\"u:r:priv_app:s0:c512,c768\"),\n"
+              "                                   &susfs_priv_app_sid);\n"
+              "    if (err) {\n"
+              "        pr_warn(\"Failed to cache SUSFS priv_app SID: %d\\n\", err);\n"
+              "        susfs_priv_app_sid = 0;\n"
+              "    } else {\n"
+              "        pr_info(\"Cached SUSFS priv_app SID: %u\\n\", susfs_priv_app_sid);\n"
+              "    }\n"
+              "#endif\n\n"
+              + cache_anchor
+          )
+          if "Cached SUSFS KernelSU SID" not in data:
+              if data.count(cache_anchor) != 1:
+                  raise SystemExit("KSUN cache_sid() insertion point is not unique")
+              data = data.replace(cache_anchor, cache_add, 1)
+          p.write_text(data)
+
+          # Keep the vendored KernelSU-Next legacy files byte-for-byte upstream.
+          # Apply SUSFS integration only as a build-time overlay, not as edits
+          # to the pinned KSUN source itself.
+          p = Path("drivers/kernelsu/selinux/selinux.c")
+          data = p.read_text()
+          bridge = (
+              "\\n/* SUSFS v2.4.0 compatibility bridge for KernelSU Next legacy. */\\n"
+              "bool susfs_is_current_ksu_domain(void)\\n"
+              "{\\n"
+              "\\treturn is_ksu_domain();\\n"
+              "}\\n"
+          )
+          if "bool susfs_is_current_ksu_domain(void)" not in data:
+              data = data.rstrip() + bridge
+              p.write_text(data)
+
+          p = Path("drivers/kernelsu/hook/setuid_hook.c")
+          data = p.read_text()
+          if "schedule_work(&susfs_extra_works);" not in data:
+              include_anchor = "#include <linux/compiler.h>\\n"
+              if data.count(include_anchor) != 1:
+                  raise SystemExit("KSUN setuid_hook.c include insertion point is not unique")
+              data = data.replace(
+                  include_anchor,
+                  include_anchor + "#include <linux/workqueue.h>\\nextern struct work_struct susfs_extra_works;\\n",
+                  1
+              )
+              hook_anchor = "    ksu_handle_umount(old_uid, new_uid);\\n"
+              if data.count(hook_anchor) != 1:
+                  raise SystemExit("KSUN setuid hook SUSFS work insertion point is not unique")
+              data = data.replace(hook_anchor, hook_anchor + "\\tschedule_work(&susfs_extra_works);\\n", 1)
+              p.write_text(data)
+
+          # Ensure all compatibility fixes actually landed.
+          assert right in Path("kernel/cred.c").read_text()
+          assert "pidfd_get_pid(int fd, unsigned int *flags)" in Path("include/linux/pid.h").read_text()
+          assert "int fscrypt_symlink_getattr(const struct path *path, struct kstat *stat);" in Path("include/linux/fscrypt.h").read_text()
+          assert ".anon_lock = page_lock_anon_vma_read_rwc," in Path("mm/rmap.c").read_text()
+          assert "u32 susfs_ksu_sid __read_mostly = 0;" in Path("drivers/kernelsu/selinux/selinux.c").read_text()
+          assert "u32 susfs_priv_app_sid __read_mostly = 0;" in Path("drivers/kernelsu/selinux/selinux.c").read_text()
+          assert "Cached SUSFS KernelSU SID" in Path("drivers/kernelsu/selinux/selinux.c").read_text()
+          assert "Cached SUSFS priv_app SID" in Path("drivers/kernelsu/selinux/selinux.c").read_text()
+          assert "bool susfs_is_current_ksu_domain(void)" in Path("drivers/kernelsu/selinux/selinux.c").read_text()
+          assert "schedule_work(&susfs_extra_works);" in Path("drivers/kernelsu/hook/setuid_hook.c").read_text()
+          assert "#include <linux/workqueue.h>" in Path("drivers/kernelsu/hook/setuid_hook.c").read_text()
+          print("Legacy 4.19 API compatibility fixes and isolated SUSFS overlays applied.")
+          PY
+
+      - name: Normalize SUSFS patch formatting and validate source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("fs/namei.c")
+          lines = p.read_bytes().splitlines(keepends=True)
+          target = b"\t\treturn dentry;"
+          normalized = []
+          for line in lines:
+              body = line.rstrip(b"\r\n")
+              ending = line[len(body):]
+              if body.rstrip(b" \t") == target:
+                  normalized.append(target + ending)
+              else:
+                  normalized.append(line)
+          if not any(line.rstrip(b"\r\n").rstrip(b" \t") == target for line in lines):
+              raise SystemExit("fs/namei.c: expected SUSFS return statement is missing")
+          p.write_bytes(b"".join(normalized))
+          PY
+          grep -q '#define SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
+          grep -q 'obj-.*CONFIG_KSU_SUSFS.*susfs.o' fs/Makefile
+          grep -q 'config KSU_SUSFS' drivers/kernelsu/Kconfig
+          git diff --check
+          echo "SUSFS source and patch formatting checks passed."
+
+      - name: Configure A13VE with KSUN and SUSFS
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/toolchains/clang/bin:$PATH"
+          export ARCH=arm64 SUBARCH=arm64 CC=clang
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE64=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export KCFLAGS=-w
+          export CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+          export LLVM=1 LLVM_IAS=1
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=ubuntu-22.04
+          export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M:%S UTC')"
+
+          echo "Toolchain:"
+          clang --version | head -n 1
+          ld.lld --version | head -n 1
+
+          # Start from a clean output tree exactly as the maintainer's CI does.
+          rm -rf out
+          mkdir -p out
+          # Match the proven A13VE/LineageOS build recipe from the kernel maintainer.
+          make O=out a13ve_defconfig KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+
+          scripts/config --file out/.config --enable KPROBES
+          scripts/config --file out/.config --enable KPROBE_EVENTS
+          scripts/config --file out/.config --enable KSU
+          scripts/config --file out/.config --disable KSU_KPROBES_HOOK
+          scripts/config --file out/.config --enable KSU_SYSCALL_TABLE_HOOK
+          scripts/config --file out/.config --enable KSU_SUSFS
+          for cfg in KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP KSU_SUSFS_PRIORITY_UID_FILTER; do
+            scripts/config --file out/.config --enable "$cfg"
+          done
+
+          make O=out olddefconfig KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KPROBES=y$' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_HOOK=y$' out/.config
+          for cfg in KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP KSU_SUSFS_PRIORITY_UID_FILTER; do
+            grep -q "^CONFIG_${cfg}=y$" out/.config || { echo "Missing required config: ${cfg}"; exit 1; }
+          done
+
+          KERNEL_RELEASE="$(make -s O=out kernelrelease)"
+          echo "Kernel release: ${KERNEL_RELEASE}"
+          test "${KERNEL_RELEASE}" = "4.19.325-cip136-st20-legion-mt6768"
+
+      - name: Build A13VE kernel using the maintainer's proven recipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/toolchains/clang/bin:$PATH"
+          export ARCH=arm64 SUBARCH=arm64 CC=clang
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE64=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export KCFLAGS=-w
+          export CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+          export LLVM=1 LLVM_IAS=1
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=ubuntu-22.04
+          export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M:%S UTC')"
+
+          mkdir -p out
+          # This device's upstream build uses Image.gz: DT overlays are applied
+          # by the bootloader. Building dtbs/modules here is not part of its
+          # known-good LineageOS kernel build path.
+          set -o pipefail
+          make -j"$(nproc)" O=out Image.gz KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y 2>&1 | tee out/build.log
+
+          test -s out/arch/arm64/boot/Image.gz
+          test -s out/vmlinux
+          gzip -t out/arch/arm64/boot/Image.gz
+          grep -a -q 'v2.4.0' out/vmlinux
+          test "$(make -s O=out kernelrelease)" = "4.19.325-cip136-st20-legion-mt6768"
+          echo "A13VE Image.gz built and SUSFS v2.4.0 presence verified."
+
+      - name: Package AnyKernel3 ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://github.com/AlfCraft07/AnyKernel3.git AnyKernel3
+          cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
+          cat > AnyKernel3/anykernel.sh <<'EOF'
+          #!/sbin/sh
+          # begin properties
+          properties() {
+          '
+          kernel.string=Legion A13VE - KernelSU Next - SUSFS v2.4.0
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=a13ve
+          device.name2=SM-A137F
+          supported.versions=11-17
+          supported.patchlevels=
+          '
+          }
+          block=/dev/block/by-name/boot;
+          is_slot_device=0;
+          ramdisk_compression=auto;
+          patch_vbmeta_flag=auto;
+          boot_img_hdr_ver=2
+          . tools/ak3-core.sh;
+          split_boot;
+          flash_boot;
+          EOF
+          chmod 0755 AnyKernel3/anykernel.sh
+          cat > AnyKernel3/README.md <<'EOF'
+          # A13VE KernelSU Next + SUSFS v2.4.0
+          Target: Samsung Galaxy A13 SM-A137F (a13ve).
+          Install from a compatible custom recovery using the AnyKernel3 ZIP.
+          EOF
+          (cd AnyKernel3 && zip -r9 "$GITHUB_WORKSPACE/AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip" . -x '.git/*')
+          test -s AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+          unzip -t AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+          unzip -l AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip | grep -q 'Image.gz'
+          unzip -l AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip | grep -q 'anykernel.sh'
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: A13VE-KSUN-SUSFS-2.4.0
+          path: |
+            AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+            out/arch/arm64/boot/Image.gz
+            out/.config
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log for diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: A13VE-KSUN-SUSFS-2.4.0-build-log
+          path: |
+            out/build.log
+            out/.config
+          if-no-files-found: ignore
+          retention-days: 14
+ drivers/kernelsu/KSUN_VERSION
+          grep -q 'void cache_sid(void)' drivers/kernelsu/selinux/selinux.c
+          grep -q 'int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)' drivers/kernelsu/hook/setuid_hook.c
+          ! grep -q 'susfs_is_current_ksu_domain' drivers/kernelsu/selinux/selinux.c
+          ! grep -q 'susfs_extra_works' drivers/kernelsu/hook/setuid_hook.c
+          echo "Pristine upstream KernelSU-Next legacy commit e5f5ec9 verified; SUSFS integration is applied separately."
           echo "KSUN source files: $(find drivers/kernelsu -type f | wc -l)"
           echo "KSUN source size: $(du -sh drivers/kernelsu | cut -f1)"
 
