@@ -161,7 +161,9 @@ jobs:
           scripts/config --file out/.config --enable KSU_SUSFS_PRIORITY_UID_FILTER
           make O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- olddefconfig
           grep -E '^(CONFIG_KSU=|CONFIG_KPROBES=|CONFIG_KSU_SUSFS=|CONFIG_KSU_SUSFS_SUS_PATH=|CONFIG_KSU_SUSFS_SUS_MOUNT=|CONFIG_KSU_SUSFS_SUS_KSTAT=|CONFIG_KSU_SUSFS_SPOOF_UNAME=)' out/.config
-          grep -q '^CONFIG_KSU=y
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
           grep -q '^CONFIG_KPROBES=y$' out/.config
 
       - name: Build kernel and modules
