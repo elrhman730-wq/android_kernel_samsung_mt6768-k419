@@ -428,10 +428,22 @@ jobs:
         run: |
           set -euo pipefail
           export ARCH=arm64
-          # The kernel Makefile defaults to a bundled clang-r383902 path that is
-          # not present in this checkout. Select the installed LLVM toolchain
-          # for defconfig too, not only for the later kernel compile.
-          make O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- a13ve_defconfig
+          # Pin build identity to the source commit for repeatable outputs.
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=ubuntu-22.04
+          export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M:%S UTC')"
+          # Keep one explicit LLVM toolchain definition for defconfig,
+          # olddefconfig and the final build. This 4.19 vendor tree has a stale
+          # bundled clang path, so do not rely on its Makefile defaults.
+          MAKE_ARGS=(
+            O=out ARCH=arm64
+            CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14
+            OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+          make "${MAKE_ARGS[@]}" a13ve_defconfig
           scripts/config --file out/.config --enable KPROBES
           scripts/config --file out/.config --enable KPROBE_EVENTS
           scripts/config --file out/.config --enable KSU
@@ -448,7 +460,7 @@ jobs:
           scripts/config --file out/.config --enable KSU_SUSFS_OPEN_REDIRECT
           scripts/config --file out/.config --enable KSU_SUSFS_SUS_MAP
           scripts/config --file out/.config --enable KSU_SUSFS_PRIORITY_UID_FILTER
-          make O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- olddefconfig
+          make "${MAKE_ARGS[@]}" olddefconfig
           grep -E '^(CONFIG_KSU=|CONFIG_KPROBES=|CONFIG_KSU_SUSFS=|CONFIG_KSU_SUSFS_SUS_PATH=|CONFIG_KSU_SUSFS_SUS_MOUNT=|CONFIG_KSU_SUSFS_SUS_KSTAT=|CONFIG_KSU_SUSFS_SPOOF_UNAME=)' out/.config
           grep -q '^CONFIG_KSU=y$' out/.config
           grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' out/.config
@@ -463,7 +475,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          make -j"$(nproc)" O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- Image.gz dtbs modules
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          export KBUILD_BUILD_USER=github-actions
+          export KBUILD_BUILD_HOST=ubuntu-22.04
+          export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M:%S UTC')"
+          MAKE_ARGS=(
+            O=out ARCH=arm64
+            CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14
+            OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14
+            CROSS_COMPILE=aarch64-linux-gnu-
+            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          )
+          # Preserve the complete compiler output in the Actions log and in
+          # the build directory so the first diagnostic is never lost.
+          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz dtbs modules 2>&1 | tee out/build.log
           test -s out/arch/arm64/boot/Image.gz
           test -s out/vmlinux
           grep -a -q 'v2.4.0' out/vmlinux
