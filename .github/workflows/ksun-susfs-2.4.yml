@@ -1,0 +1,196 @@
+name: KSUN + SUSFS v2.4.0 (A13VE)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - ksun-susfs-2.4-a13ve
+    paths:
+      - ".github/workflows/ksun-susfs-2.4.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ksun-susfs-a13ve-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Integrate KSUN + SUSFS 2.4.0 and build A13VE
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout A13VE kernel source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential cpio curl flex git libelf-dev libssl-dev lld-14 llvm-14 clang-14 python3 python-is-python3 rsync unzip zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Integrate official KernelSU Next legacy driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" -o /tmp/ksun-setup.sh
+          bash /tmp/ksun-setup.sh legacy
+          test -e drivers/kernelsu/Kconfig
+          test -e drivers/kernelsu/Makefile
+          grep -q 'obj-.*CONFIG_KSU.*kernelsu' drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig
+          echo "KernelSU Next source linked:"
+          git -C KernelSU-Next rev-parse --short HEAD
+          grep -R -n 'KernelSU Next' drivers/kernelsu 2>/dev/null | head -n 5 || true
+
+      - name: Apply SUSFS v2.4.0 Linux 4.19 patch (strict)
+        shell: bash
+        run: |
+          set -euo pipefail
+          PATCH_URL="https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/6b99f9104903d6ba7d785210df5f7b4ecce27308/Patches/Patch/susfs_patch_to_4.19.patch"
+          curl -fL --retry 3 "$PATCH_URL" -o /tmp/susfs-4.19-v2.4.0.patch
+          grep -q 'SUSFS_VERSION "v2.4.0"' /tmp/susfs-4.19-v2.4.0.patch
+          git apply --check /tmp/susfs-4.19-v2.4.0.patch
+          git apply --whitespace=nowarn /tmp/susfs-4.19-v2.4.0.patch
+          test -f fs/susfs.c
+          test -f include/linux/susfs.h
+          test -f include/linux/susfs_def.h
+          ! find . -type f -name '*.rej' -print -quit | grep -q .
+          grep -q 'SUSFS_VERSION "v2.4.0"' fs/susfs.c
+          echo "SUSFS v2.4.0 patch applied cleanly."
+
+      - name: Add SUSFS Kconfig options for the legacy driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat >> drivers/kernelsu/Kconfig <<'EOF'
+
+          menu "SUSFS (Non-GKI 4.19)"
+          config KSU_SUSFS
+              bool "SUSFS support"
+              depends on KSU
+              default y
+          config KSU_SUSFS_SUS_PATH
+              bool "SUSFS path hiding"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SUS_MOUNT
+              bool "SUSFS mount hiding"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SUS_KSTAT
+              bool "SUSFS kstat hiding"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SPOOF_UNAME
+              bool "SUSFS uname spoofing"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_ENABLE_LOG
+              bool "SUSFS logging"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+              bool "Hide KernelSU/SUSFS symbols"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+              bool "SUSFS cmdline spoofing"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_OPEN_REDIRECT
+              bool "SUSFS open redirect"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_SUS_MAP
+              bool "SUSFS map hiding"
+              depends on KSU_SUSFS
+              default y
+          config KSU_SUSFS_PRIORITY_UID_FILTER
+              bool "SUSFS priority UID filter"
+              depends on KSU_SUSFS
+              default y
+          endmenu
+          EOF
+
+      - name: Configure A13VE with KSUN and SUSFS
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ARCH=arm64
+          make O=out a13ve_defconfig
+          scripts/config --file out/.config --enable KPROBES
+          scripts/config --file out/.config --enable KPROBE_EVENTS
+          scripts/config --file out/.config --enable KSU
+          scripts/config --file out/.config --enable KSU_SUSFS
+          scripts/config --file out/.config --enable KSU_SUSFS_SUS_PATH
+          scripts/config --file out/.config --enable KSU_SUSFS_SUS_MOUNT
+          scripts/config --file out/.config --enable KSU_SUSFS_SUS_KSTAT
+          scripts/config --file out/.config --enable KSU_SUSFS_SPOOF_UNAME
+          scripts/config --file out/.config --enable KSU_SUSFS_ENABLE_LOG
+          scripts/config --file out/.config --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+          scripts/config --file out/.config --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+          scripts/config --file out/.config --enable KSU_SUSFS_OPEN_REDIRECT
+          scripts/config --file out/.config --enable KSU_SUSFS_SUS_MAP
+          scripts/config --file out/.config --enable KSU_SUSFS_PRIORITY_UID_FILTER
+          make O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- olddefconfig
+          grep -E '^(CONFIG_KSU=|CONFIG_KPROBES=|CONFIG_KSU_SUSFS=|CONFIG_KSU_SUSFS_SUS_PATH=|CONFIG_KSU_SUSFS_SUS_MOUNT=|CONFIG_KSU_SUSFS_SUS_KSTAT=|CONFIG_KSU_SUSFS_SPOOF_UNAME=)' out/.config
+          grep -q '^CONFIG_KSU=y$' out/.config
+          grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
+          grep -q '^CONFIG_KPROBES=y$' out/.config
+
+      - name: Build kernel and modules
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" O=out ARCH=arm64 CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14 OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- Image.gz-dtb modules
+          test -s out/arch/arm64/boot/Image.gz-dtb
+          test -s out/vmlinux
+          grep -a -q 'v2.4.0' out/vmlinux
+          echo "Kernel image and vmlinux built; SUSFS v2.4.0 string verified."
+
+      - name: Package AnyKernel3 ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -f AnyKernel3/Image AnyKernel3/Image.gz AnyKernel3/Image.gz-dtb
+          cp out/arch/arm64/boot/Image.gz-dtb AnyKernel3/Image.gz-dtb
+          cat > AnyKernel3/anykernel.sh <<'EOF'
+          #!/sbin/sh
+          properties() {
+              kernel.string=Legion A13VE - KernelSU Next - SUSFS v2.4.0
+              do.devicecheck=0
+              do.modules=0
+              do.systemless=0
+              do.cleanup=1
+              do.cleanuponabort=0
+              device.name1=a13ve
+              device.name2=SM-A137F
+          }
+          block=/dev/block/by-name/boot
+          is_slot_device=0
+          ramdisk_compression=auto
+          . tools/ak3-core.sh
+          dump_boot
+          write_boot
+          EOF
+          chmod 0755 AnyKernel3/anykernel.sh
+          (cd AnyKernel3 && zip -r9 "../AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip" . -x '.git/*' '*.md' 'LICENSE')
+          test -s AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: A13VE-KSUN-SUSFS-2.4.0
+          path: |
+            AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+            out/arch/arm64/boot/Image.gz-dtb
+            out/.config
+            out/Module.symvers
+          if-no-files-found: error
+          retention-days: 14
