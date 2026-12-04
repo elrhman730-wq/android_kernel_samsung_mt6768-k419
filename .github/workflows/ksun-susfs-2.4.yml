@@ -338,11 +338,67 @@ jobs:
               p.write_text(data)
           if new not in data:
               raise SystemExit("v4l2-mem2mem.c: corrected vb2_prepare_buf call missing")
+          # SUSFS 2.4.0's SELinux AVC audit hook references these two
+          # cached SIDs. The pinned KSUN legacy tree has its own SELinux
+          # cache_sid() but does not provide the SUSFS globals, so define and
+          # populate them from the active policy using the exact contexts
+          # consumed by the SUSFS AVC audit path.
+          p = Path("drivers/kernelsu/selinux/selinux.c")
+          data = p.read_text()
+          globals_anchor = "u32 ksu_file_sid __read_mostly = 0;\n"
+          globals_add = (
+              globals_anchor +
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "u32 susfs_ksu_sid __read_mostly = 0;\n"
+              "u32 susfs_priv_app_sid __read_mostly = 0;\n"
+              "#endif\n"
+          )
+          if "u32 susfs_ksu_sid" not in data:
+              if data.count(globals_anchor) != 1:
+                  raise SystemExit("KSUN SELinux SID globals insertion point is not unique")
+              data = data.replace(globals_anchor, globals_add, 1)
+
+          cache_anchor = (
+              "    err = security_secctx_to_secid(KSU_FILE_CONTEXT, strlen(KSU_FILE_CONTEXT),\n"
+              "                                   &ksu_file_sid);"
+          )
+          cache_add = (
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "    err = security_secctx_to_secid(KERNEL_SU_CONTEXT, strlen(KERNEL_SU_CONTEXT),\n"
+              "                                   &susfs_ksu_sid);\n"
+              "    if (err) {\n"
+              "        pr_warn(\"Failed to cache SUSFS KernelSU SID: %d\\n\", err);\n"
+              "        susfs_ksu_sid = 0;\n"
+              "    } else {\n"
+              "        pr_info(\"Cached SUSFS KernelSU SID: %u\\n\", susfs_ksu_sid);\n"
+              "    }\n"
+              "    err = security_secctx_to_secid(\"u:r:priv_app:s0:c512,c768\",\n"
+              "                                   strlen(\"u:r:priv_app:s0:c512,c768\"),\n"
+              "                                   &susfs_priv_app_sid);\n"
+              "    if (err) {\n"
+              "        pr_warn(\"Failed to cache SUSFS priv_app SID: %d\\n\", err);\n"
+              "        susfs_priv_app_sid = 0;\n"
+              "    } else {\n"
+              "        pr_info(\"Cached SUSFS priv_app SID: %u\\n\", susfs_priv_app_sid);\n"
+              "    }\n"
+              "#endif\n\n"
+              + cache_anchor
+          )
+          if "Cached SUSFS KernelSU SID" not in data:
+              if data.count(cache_anchor) != 1:
+                  raise SystemExit("KSUN cache_sid() insertion point is not unique")
+              data = data.replace(cache_anchor, cache_add, 1)
+          p.write_text(data)
+
           # Ensure all compatibility fixes actually landed.
           assert right in Path("kernel/cred.c").read_text()
           assert "pidfd_get_pid(int fd, unsigned int *flags)" in Path("include/linux/pid.h").read_text()
           assert "int fscrypt_symlink_getattr(const struct path *path, struct kstat *stat);" in Path("include/linux/fscrypt.h").read_text()
           assert ".anon_lock = page_lock_anon_vma_read_rwc," in Path("mm/rmap.c").read_text()
+          assert "u32 susfs_ksu_sid __read_mostly = 0;" in Path("drivers/kernelsu/selinux/selinux.c").read_text()
+          assert "u32 susfs_priv_app_sid __read_mostly = 0;" in Path("drivers/kernelsu/selinux/selinux.c").read_text()
+          assert "Cached SUSFS KernelSU SID" in Path("drivers/kernelsu/selinux/selinux.c").read_text()
+          assert "Cached SUSFS priv_app SID" in Path("drivers/kernelsu/selinux/selinux.c").read_text()
           print("Legacy 4.19 API compatibility fixes applied.")
           PY
 
@@ -395,6 +451,9 @@ jobs:
           clang --version | head -n 1
           ld.lld --version | head -n 1
 
+          # Start from a clean output tree exactly as the maintainer's CI does.
+          rm -rf out
+          mkdir -p out
           # Match the proven A13VE/LineageOS build recipe from the kernel maintainer.
           make O=out a13ve_defconfig KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y
 
