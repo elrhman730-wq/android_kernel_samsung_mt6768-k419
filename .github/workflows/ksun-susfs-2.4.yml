@@ -49,22 +49,29 @@ jobs:
           echo "KSUN source files: $(find drivers/kernelsu -type f | wc -l)"
           echo "KSUN source size: $(du -sh drivers/kernelsu | cut -f1)"
 
-      - name: Restore pinned KernelSU-Next UAPI header omitted by vendoring
+      - name: Restore complete pinned KernelSU-Next UAPI directory
         shell: bash
         run: |
           set -euo pipefail
-          # The pinned legacy source keeps uapi/ at repository root, outside kernel/.
-          # Restore the matching header inside the vendored driver where Kbuild expects it.
+          # The legacy KernelSU-Next repository stores its UAPI headers at the
+          # repository root. When only kernel/ is vendored into drivers/kernelsu,
+          # every header in that sibling uapi/ directory must be copied too.
           KSUN_COMMIT="$(awk '/^Commit: / {print $2}' drivers/kernelsu/KSUN_VERSION)"
           [[ "$KSUN_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid pinned KSUN commit"; exit 1; }
           mkdir -p drivers/kernelsu/uapi
-          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${KSUN_COMMIT}/uapi/app_profile.h" -o drivers/kernelsu/uapi/app_profile.h
-          test -s drivers/kernelsu/uapi/app_profile.h
+          for header in app_profile.h feature.h ksu.h selinux.h sulog.h supercall.h; do
+            curl --fail --silent --show-error --location \
+              "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/${KSUN_COMMIT}/uapi/${header}" \
+              -o "drivers/kernelsu/uapi/${header}"
+            test -s "drivers/kernelsu/uapi/${header}"
+          done
+          # Validate the exact public UAPI declarations needed by this pinned tree.
           grep -Fq '#define KSU_APP_PROFILE_VER 4' drivers/kernelsu/uapi/app_profile.h
-          grep -Fq 'struct root_profile {' drivers/kernelsu/uapi/app_profile.h
-          grep -Fq 'struct app_profile {' drivers/kernelsu/uapi/app_profile.h
-          echo "Restored pinned KernelSU-Next UAPI app_profile.h from ${KSUN_COMMIT}."
-          sha256sum drivers/kernelsu/uapi/app_profile.h
+          grep -Fq 'KSU_FEATURE_SHELL_SU_ADB_ONLY' drivers/kernelsu/uapi/feature.h
+          grep -Fq '#define KERNEL_SU_UAPI_VERSION 6' drivers/kernelsu/uapi/supercall.h
+          test "$(find drivers/kernelsu/uapi -maxdepth 1 -type f | wc -l)" -eq 6
+          echo "Restored all six UAPI headers from pinned KernelSU-Next commit ${KSUN_COMMIT}."
+          sha256sum drivers/kernelsu/uapi/*.h
 
       - name: Apply SUSFS v2.4.0 Linux 4.19 patch (strict)
         shell: bash
