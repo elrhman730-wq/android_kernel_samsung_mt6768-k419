@@ -64,7 +64,7 @@ jobs:
             libelf-dev libncurses5-dev libssl-dev rsync zip unzip wget curl ca-certificates \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu device-tree-compiler python3 python-is-python3
 
-      - name: Verify vendored KernelSU Next legacy driver      - name: Verify vendored KernelSU Next legacy driver
+      - name: Verify vendored KernelSU Next legacy driver
         shell: bash
         run: |
           set -euo pipefail
@@ -354,20 +354,20 @@ jobs:
           from pathlib import Path
           p = Path("fs/namei.c")
           lines = p.read_bytes().splitlines(keepends=True)
-          target = b"\\t\\treturn dentry;"
+          target = b"\t\treturn dentry;"
           normalized = []
           for line in lines:
               if line.endswith(b"\\r\\n"):
-                  body, ending = line[:-2], b"\\r\\n"
+                  body, ending = line[:-2], b"\r\n"
               elif line.endswith(b"\\n"):
-                  body, ending = line[:-1], b"\\n"
+                  body, ending = line[:-1], b"\n"
               else:
                   body, ending = line, b""
-              if body.rstrip(b" \\t") == target:
+              if body.rstrip(b" \t") == target:
                   normalized.append(target + ending)
               else:
                   normalized.append(line)
-          if not any(line.rstrip(b"\\r\\n").rstrip(b" \\t") == target for line in lines):
+          if not any(line.rstrip(b"\r\n").rstrip(b" \t") == target for line in lines):
               raise SystemExit("fs/namei.c: expected SUSFS return statement is missing")
           p.write_bytes(b"".join(normalized))
           PY
