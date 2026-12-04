@@ -394,11 +394,11 @@ jobs:
           p = Path("drivers/kernelsu/selinux/selinux.c")
           data = p.read_text()
           bridge = (
-              "\\n/* SUSFS v2.4.0 compatibility bridge for KernelSU Next legacy. */\\n"
-              "bool susfs_is_current_ksu_domain(void)\\n"
-              "{\\n"
-              "\\treturn is_ksu_domain();\\n"
-              "}\\n"
+              "\n/* SUSFS v2.4.0 compatibility bridge for KernelSU Next legacy. */\n"
+              "bool susfs_is_current_ksu_domain(void)\n"
+              "{\n"
+              "\treturn is_ksu_domain();\n"
+              "}\n"
           )
           if "bool susfs_is_current_ksu_domain(void)" not in data:
               data = data.rstrip() + bridge
@@ -407,18 +407,18 @@ jobs:
           p = Path("drivers/kernelsu/hook/setuid_hook.c")
           data = p.read_text()
           if "schedule_work(&susfs_extra_works);" not in data:
-              include_anchor = "#include <linux/compiler.h>\\n"
+              include_anchor = "#include <linux/compiler.h>\n"
               if data.count(include_anchor) != 1:
                   raise SystemExit("KSUN setuid_hook.c include insertion point is not unique")
               data = data.replace(
                   include_anchor,
-                  include_anchor + "#include <linux/workqueue.h>\\nextern struct work_struct susfs_extra_works;\\n",
+                  include_anchor + "#include <linux/workqueue.h>\nextern struct work_struct susfs_extra_works;\n",
                   1
               )
-              hook_anchor = "    ksu_handle_umount(old_uid, new_uid);\\n"
+              hook_anchor = "    ksu_handle_umount(old_uid, new_uid);\n"
               if data.count(hook_anchor) != 1:
                   raise SystemExit("KSUN setuid hook SUSFS work insertion point is not unique")
-              data = data.replace(hook_anchor, hook_anchor + "\\tschedule_work(&susfs_extra_works);\\n", 1)
+              data = data.replace(hook_anchor, hook_anchor + "\tschedule_work(&susfs_extra_works);\n", 1)
               p.write_text(data)
 
           # Ensure all compatibility fixes actually landed.
