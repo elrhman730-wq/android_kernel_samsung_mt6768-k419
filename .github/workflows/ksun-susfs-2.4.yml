@@ -382,6 +382,23 @@ jobs:
           ).read_text()
           assert "DPMA_DRB_DATA_INFO(\"%p(%04d):" in data
           PY
+          # SUSFS v2.4.0 patch adds this return with a trailing tab in
+          # fs/namei.c. Normalize only that exact added statement; do not
+          # blanket-strip whitespace across vendor sources.
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("fs/namei.c")
+          lines = p.read_bytes().splitlines(keepends=True)
+          target = b"\\t\\treturn dentry;"
+          dirty = [i for i, line in enumerate(lines) if line.rstrip(b" \\t\\r\\n") == target and line.rstrip(b"\\r\\n") != line]
+          if len(dirty) != 1:
+              raise SystemExit(f"fs/namei.c: expected one SUSFS return line with trailing whitespace, found {len(dirty)}")
+          i = dirty[0]
+          ending = b"\\n" if lines[i].endswith(b"\\n") else b""
+          lines[i] = target + ending
+          p.write_bytes(b"".join(lines))
+          print("Normalized the single SUSFS-added fs/namei.c return line.")
+          PY
           git diff --check
           echo "MediaTek compatibility checks passed."
 
