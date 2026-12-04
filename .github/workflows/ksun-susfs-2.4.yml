@@ -80,9 +80,9 @@ jobs:
           PATCH_FILE="patches/susfs-4.19-v2.4.0.patch"
           test -s "$PATCH_FILE"
           grep -q 'SUSFS_VERSION "v2.4.0"' "$PATCH_FILE"
-          # This vendor 4.19 tree has local edits compared with upstream patch context.
-          # GNU patch can relocate/fuzz context while still rejecting any unapplied hunk.
-          patch --batch --forward --fuzz=5 -p1 < "$PATCH_FILE"
+          # This vendor 4.19 tree has shifted context. Permit only the bounded
+          # fuzz level observed in this tree, then validate semantic anchors below.
+          patch --batch --forward --fuzz=3 -p1 < "$PATCH_FILE"
           ! find . -type f -name '*.rej' -print -quit | grep -q .
           # This tree uses the fs_context API: port the legacy vfs_kern_mount
           # hunk to vfs_create_mount(), where alloc_vfsmnt() now lives.
@@ -314,6 +314,76 @@ jobs:
           assert ".anon_lock = page_lock_anon_vma_read_rwc," in Path("mm/rmap.c").read_text()
           print("Legacy 4.19 API compatibility fixes applied.")
           PY
+
+      - name: Apply deterministic MediaTek Clang fixes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          def replace_once(path, old, new, label):
+              p = Path(path)
+              data = p.read_text()
+              if new in data:
+                  print(f"{label}: already fixed")
+                  return
+              count = data.count(old)
+              if count != 1:
+                  raise SystemExit(f"{path}: {label}: expected exactly one old pattern, found {count}")
+              p.write_text(data.replace(old, new, 1))
+              print(f"{label}: fixed")
+
+          # The logging variable is referenced only when logging is enabled.
+          # Keep it available in that configuration, but do not define it when
+          # CFG_DISABLE_CONNADP_LOG compiles every logging macro to an empty body.
+          replace_once(
+              "drivers/misc/mediatek/connectivity/common/wmt_build_in_adapter.c",
+              "static unsigned int gConnAdpDbgLvl = CONNADP_LOG_INFO;\n\n#define CFG_DISABLE_CONNADP_LOG\t1",
+              "#define CFG_DISABLE_CONNADP_LOG 1\n#if !CFG_DISABLE_CONNADP_LOG\n"
+              "static unsigned int gConnAdpDbgLvl = CONNADP_LOG_INFO;\n#endif",
+              "disabled connectivity debug variable"
+          )
+
+          # DBGLOG can compile away its arguments in non-debug builds.
+          replace_once(
+              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c",
+              "uint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */",
+              "uint32_t chip_id = prChipInfo->chip_id;\n\t(void)chip_id;\n\t/* WLAN_STATUS status; */",
+              "WLAN chip_id debug-only reference"
+          )
+
+          # These values are pointers on arm64. Keep the full address and use
+          # the kernel's %p formatter instead of truncating pointers to u32.
+          p = Path("drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c")
+          data = p.read_text()
+          old_fmt = '"%08X(%04d):'
+          new_fmt = '"%p(%04d):'
+          old_casts = ("(u32)data_64ptr", "(u32)data_8ptr")
+          if old_fmt in data:
+              if data.count(old_fmt) != 2:
+                  raise SystemExit("ccci_hif_dpmaif.c: expected exactly two pointer-address format strings")
+              if any(data.count(cast) != 1 for cast in old_casts):
+                  raise SystemExit("ccci_hif_dpmaif.c: expected one occurrence of each truncating pointer cast")
+              data = data.replace(old_fmt, new_fmt)
+              data = data.replace(old_casts[0], "data_64ptr")
+              data = data.replace(old_casts[1], "data_8ptr")
+              p.write_text(data)
+          if data.count(new_fmt) != 2 or any(cast in data for cast in old_casts):
+              raise SystemExit("ccci_hif_dpmaif.c: arm64-safe pointer formatting validation failed")
+          print("DPMAIF pointer diagnostics: fixed without address truncation")
+
+          # Fail before compiling if any expected compatibility edit drifted.
+          assert "#if !CFG_DISABLE_CONNADP_LOG" in Path(
+              "drivers/misc/mediatek/connectivity/common/wmt_build_in_adapter.c"
+          ).read_text()
+          assert "(void)chip_id;" in Path(
+              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c"
+          ).read_text()
+          assert "DPMA_DRB_DATA_INFO(\"%p(%04d):" in data
+          PY
+          git diff --check
+          echo "MediaTek compatibility checks passed."
 
       - name: Configure A13VE with KSUN and SUSFS
         shell: bash
