@@ -1,0 +1,6 @@
+KernelSU Next legacy driver
+Upstream: https://github.com/KernelSU-Next/KernelSU-Next
+Branch: legacy
+Commit: e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
+Vendored path: drivers/kernelsu
+This directory is committed as source files inside the A13VE kernel tree.
