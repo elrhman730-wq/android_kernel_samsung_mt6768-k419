@@ -33,58 +33,21 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y bc bison build-essential cpio curl flex git libelf-dev libssl-dev lld-14 llvm-14 clang-14 python3 python-is-python3 rsync unzip zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
 
-      - name: Integrate official KernelSU Next legacy driver
+      - name: Verify vendored KernelSU Next legacy driver
         shell: bash
         run: |
           set -euo pipefail
-          curl -fL --retry 3 "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/next/kernel/setup.sh" -o /tmp/ksun-setup.sh
-          bash /tmp/ksun-setup.sh legacy
-          # Materialize the driver inside the kernel source tree (not a symlink).
-          if [ -L drivers/kernelsu ]; then rm drivers/kernelsu; fi
-          mkdir -p drivers/kernelsu
-          cp -a KernelSU-Next/kernel/. drivers/kernelsu/
+          test -d drivers/kernelsu
           test ! -L drivers/kernelsu
           test -s drivers/kernelsu/Kconfig
           test -s drivers/kernelsu/Makefile
-          test -e drivers/kernelsu/Kconfig
-          test -e drivers/kernelsu/Makefile
           grep -q 'obj-.*CONFIG_KSU.*kernelsu' drivers/Makefile
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig
-          echo "KernelSU Next source linked:"
-          test "$(git -C KernelSU-Next branch --show-current)" = "legacy"
-          git -C KernelSU-Next rev-parse --short HEAD
-
-          # SUSFS 4.19 patch calls this KSUN SELinux-domain helper.
-          KSUN_SELINUX="drivers/kernelsu/selinux/selinux.c"
-          grep -q 'bool susfs_is_current_ksu_domain(void)' "$KSUN_SELINUX" || cat >> "$KSUN_SELINUX" <<'EOF'
-
-          /* SUSFS 4.19 compatibility bridge for KernelSU Next. */
-          bool susfs_is_current_ksu_domain(void)
-          {
-              return is_ksu_domain();
-          }
-          EOF
-
-          # The 4.19 SUSFS patch initializes this work item but does not queue it.
-          # Queue it after KSUN's uid-transition umount handling.
-          SETUID_HOOK="drivers/kernelsu/hook/setuid_hook.c"
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("drivers/kernelsu/hook/setuid_hook.c")
-          s = p.read_text()
-          if "extern struct work_struct susfs_extra_works;" not in s:
-              s = "#include <linux/workqueue.h>\nextern struct work_struct susfs_extra_works;\n" + s
-          needle = "ksu_handle_umount(old_uid, new_uid);"
-          if "schedule_work(&susfs_extra_works);" not in s:
-              if needle not in s:
-                  raise SystemExit("KSUN setuid hook insertion point not found")
-              s = s.replace(needle, needle + "\n    schedule_work(&susfs_extra_works);", 1)
-          p.write_text(s)
-          PY
-
-          grep -q 'susfs_is_current_ksu_domain' "$KSUN_SELINUX"
-          grep -q 'schedule_work(&susfs_extra_works)' "$SETUID_HOOK"
-          echo "KSUN/SUSFS integration hooks verified."
+          grep -q 'bool susfs_is_current_ksu_domain(void)' drivers/kernelsu/selinux/selinux.c
+          grep -q 'schedule_work(&susfs_extra_works)' drivers/kernelsu/hook/setuid_hook.c
+          echo "Vendored KernelSU Next legacy source verified in drivers/kernelsu."
+          echo "KSUN source files: $(find drivers/kernelsu -type f | wc -l)"
+          echo "KSUN source size: $(du -sh drivers/kernelsu | cut -f1)"
 
       - name: Apply SUSFS v2.4.0 Linux 4.19 patch (strict)
         shell: bash
