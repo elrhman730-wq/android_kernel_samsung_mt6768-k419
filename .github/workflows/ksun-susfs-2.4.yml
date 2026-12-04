@@ -110,19 +110,21 @@ jobs:
           # is declared and consumed by copy_tree().
           p = Path("fs/namespace.c")
           s = p.read_text()
-          s = s.replace("\\tcopy_flags |= CL_COPY_MNT_NS;\\n", "")
+          tab = chr(9)
+          nl = chr(10)
+          s = s.replace(tab + "copy_flags |= CL_COPY_MNT_NS;" + nl, "")
           start = s.find("struct mnt_namespace *copy_mnt_ns(")
           if start < 0:
               raise SystemExit("copy_mnt_ns() not found")
-          end = s.find("\\n}", start)
+          end = s.find(nl + "}", start)
           if end < 0:
               raise SystemExit("copy_mnt_ns() end not found")
           body = s[start:end]
-          anchor = "\\t\\tcopy_flags |= CL_SHARED_TO_SLAVE | CL_UNPRIVILEGED;\\n"
+          anchor = tab + tab + "copy_flags |= CL_SHARED_TO_SLAVE | CL_UNPRIVILEGED;" + nl
           if "copy_flags |= CL_COPY_MNT_NS;" not in body:
               if body.count(anchor) != 1:
                   raise SystemExit("copy_mnt_ns() SUSFS flag insertion point is not unique")
-              body = body.replace(anchor, anchor + "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\\n\\tcopy_flags |= CL_COPY_MNT_NS;\\n#endif\\n", 1)
+              body = body.replace(anchor, anchor + "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT" + nl + tab + "copy_flags |= CL_COPY_MNT_NS;" + nl + "#endif" + nl, 1)
           s = s[:start] + body + s[end:]
           p.write_text(s)
           PY
