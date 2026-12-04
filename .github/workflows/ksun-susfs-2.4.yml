@@ -390,14 +390,23 @@ jobs:
           p = Path("fs/namei.c")
           lines = p.read_bytes().splitlines(keepends=True)
           target = b"\t\treturn dentry;"
-          dirty = [i for i, line in enumerate(lines) if line.rstrip(b" \t\r\n") == target and line.rstrip(b"\r\n") != line]
-          if len(dirty) != 1:
-              raise SystemExit(f"fs/namei.c: expected one SUSFS return line with trailing whitespace, found {len(dirty)}")
-          i = dirty[0]
-          ending = b"\n" if lines[i].endswith(b"\\n") else b""
-          lines[i] = target + ending
-          p.write_bytes(b"".join(lines))
-          print("Normalized the single SUSFS-added fs/namei.c return line.")
+          normalized = []
+          for line in lines:
+              if line.endswith(b"\r\n"):
+                  body, ending = line[:-2], b"\r\n"
+              elif line.endswith(b"\n"):
+                  body, ending = line[:-1], b"\n"
+              else:
+                  body, ending = line, b""
+              if body.rstrip(b" \t") == target:
+                  normalized.append(target + ending)
+              else:
+                  normalized.append(line)
+          if not any(line.rstrip(b"\r\n").rstrip(b" \t") == target for line in lines):
+              raise SystemExit("fs/namei.c: SUSFS return statement not found; refusing a blind cleanup")
+          changed = sum(a != b for a, b in zip(lines, normalized))
+          p.write_bytes(b"".join(normalized))
+          print(f"Normalized {changed} SUSFS return line(s) in fs/namei.c; preserved line endings.")
           PY
           git diff --check
           echo "MediaTek compatibility checks passed."
