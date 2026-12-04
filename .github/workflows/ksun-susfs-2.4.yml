@@ -176,7 +176,11 @@ jobs:
           grep -q '^CONFIG_KSU=y$' out/.config
           grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' out/.config
           grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
-          grep -q '^CONFIG_KPROBES=y
+          grep -q '^CONFIG_KPROBES=y$' out/.config
+          ! grep -q '^CONFIG_KSU_KPROBES_HOOK=y$' out/.config
+          for cfg in KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP KSU_SUSFS_PRIORITY_UID_FILTER; do
+            grep -q "^CONFIG_${cfg}=y$" out/.config || { echo "Missing required config: ${cfg}"; exit 1; }
+          done
 
       - name: Build kernel and modules
         shell: bash
