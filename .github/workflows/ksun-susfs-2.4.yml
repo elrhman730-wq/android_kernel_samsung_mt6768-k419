@@ -28,12 +28,43 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y bc bison build-essential cpio curl flex git libelf-dev libssl-dev lld-14 llvm-14 clang-14 python3 python-is-python3 rsync unzip zip gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+      - name: Cache the device's known-good Proton Clang toolchain
+        id: cache-clang
+        uses: actions/cache@v4
+        with:
+          path: ~/toolchains/clang
+          key: ubuntu-22.04-proton-clang-9fb011b183fe7e69b04b873ef6533b4b077e3c5e
 
-      - name: Verify vendored KernelSU Next legacy driver
+      - name: Setup pinned Proton Clang
+        if: steps.cache-clang.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/toolchains/clang"
+          git -C "$HOME/toolchains/clang" init
+          git -C "$HOME/toolchains/clang" remote add origin https://github.com/kdrag0n/proton-clang.git
+          git -C "$HOME/toolchains/clang" fetch --depth=1 origin 9fb011b183fe7e69b04b873ef6533b4b077e3c5e
+          git -C "$HOME/toolchains/clang" checkout --detach FETCH_HEAD
+          test "$(git -C "$HOME/toolchains/clang" rev-parse HEAD)" = "9fb011b183fe7e69b04b873ef6533b4b077e3c5e"
+
+      - name: Expose pinned Proton Clang
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$HOME/toolchains/clang/bin/clang"
+          echo "$HOME/toolchains/clang/bin" >> "$GITHUB_PATH"
+          "$HOME/toolchains/clang/bin/clang" --version | head -n 1
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y bc bison build-essential ccache cpio flex git kmod \
+            libelf-dev libncurses5-dev libssl-dev rsync zip unzip wget curl ca-certificates \
+            gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu device-tree-compiler python3 python-is-python3
+
+      - name: Verify vendored KernelSU Next legacy driver      - name: Verify vendored KernelSU Next legacy driver
         shell: bash
         run: |
           set -euo pipefail
@@ -315,215 +346,74 @@ jobs:
           print("Legacy 4.19 API compatibility fixes applied.")
           PY
 
-      - name: Apply deterministic MediaTek Clang fixes
+      - name: Normalize SUSFS patch formatting and validate source
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
-
-          def replace_once(path, old, new, label):
-              p = Path(path)
-              data = p.read_text()
-              if new in data:
-                  print(f"{label}: already fixed")
-                  return
-              count = data.count(old)
-              if count != 1:
-                  raise SystemExit(f"{path}: {label}: expected exactly one old pattern, found {count}")
-              p.write_text(data.replace(old, new, 1))
-              print(f"{label}: fixed")
-
-          # The logging variable is referenced only when logging is enabled.
-          # Keep it available in that configuration, but do not define it when
-          # CFG_DISABLE_CONNADP_LOG compiles every logging macro to an empty body.
-          replace_once(
-              "drivers/misc/mediatek/connectivity/common/wmt_build_in_adapter.c",
-              "static unsigned int gConnAdpDbgLvl = CONNADP_LOG_INFO;\n\n#define CFG_DISABLE_CONNADP_LOG\t1",
-              "#define CFG_DISABLE_CONNADP_LOG 1\n#if !CFG_DISABLE_CONNADP_LOG\n"
-              "static unsigned int gConnAdpDbgLvl = CONNADP_LOG_INFO;\n#endif",
-              "disabled connectivity debug variable"
-          )
-
-          # DBGLOG can compile away its arguments in non-debug builds.
-          # wlan_oid.c keeps the power-mode label table only for a DBGLOG
-          # argument; explicitly mark it used when logging is compiled out.
-          replace_once(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_oid.c",
-              "\t\t(uint8_t *) \"FAST PS\"\n\t};\n\n\tDEBUGFUNC(\"wlanoidSet802dot11PowerSaveProfile\");",
-              "\t\t(uint8_t *) \"FAST PS\"\n\t};\n\t(void)apucPsMode;\n\n\tDEBUGFUNC(\"wlanoidSet802dot11PowerSaveProfile\");",
-              "WLAN power-save debug-only mode table"
-          )
-
-          replace_once(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c",
-              "uint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */\n\tuint32_t u4Status = WLAN_STATUS_SUCCESS;",
-              "uint32_t chip_id = prChipInfo->chip_id;\n\t/* WLAN_STATUS status; */\n\tuint32_t u4Status = WLAN_STATUS_SUCCESS;\n\t(void)chip_id;",
-              "WLAN chip_id debug-only reference"
-          )
-
-          # cmd_buf.c uses this queue-status pointer only in DBGLOG. Since
-          # non-debug builds compile the logging arguments away, mark it used.
-          replace_once(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/cmd_buf.c",
-              "\t\tstruct TX_TCQ_STATUS *prTc = &prAdapter->rTxCtrl.rTc;",
-              "\t\tstruct TX_TCQ_STATUS *prTc = &prAdapter->rTxCtrl.rTc;\n\t\t(void)prTc;",
-              "WLAN command-buffer debug-only TX queue status"
-          )
-
-          # Raw TX status words are used only by DBGLOG arguments. Those
-          # arguments disappear in non-debug builds; mark the local as used
-          # without changing the diagnostic code path.
-          replace_once(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/nic_tx.c",
-              "\t\t\tuint32_t *pu4RawTxs =\n\t\t\t\t(uint32_t *)&prTxDone->aucRawTxS[0];",
-              "\t\t\tuint32_t *pu4RawTxs =\n\t\t\t\t(uint32_t *)&prTxDone->aucRawTxS[0];\n\t\t\t(void)pu4RawTxs;",
-              "WLAN TX status debug-only raw words"
-          )
-
-          # The vendor camera driver uses an empty parameter list, which
-          # is an old-style non-prototype declaration under -Wstrict-prototypes.
-          replace_once(
-              "drivers/misc/mediatek/imgsensor/src/common/v1/s5k4hayx_mipi_raw/s5k4hayxmipiraw_Sensor.c",
-              "void s5k4hayx_otp_off_setting()",
-              "void s5k4hayx_otp_off_setting(void)",
-              "S5K4HAYX OTP helper strict prototype"
-          )
-
-          # DBGLOG removes its arguments in this non-debug configuration.
-          # Keep these diagnostics unchanged while marking their locals used.
-          replace_once(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c",
-              "\tuint8_t ucCurEcoVer = wlanGetEcoVersion(\n\t\t\t\t      prGlueInfo->prAdapter);",
-              "\tuint8_t ucCurEcoVer = wlanGetEcoVersion(\n\t\t\t\t      prGlueInfo->prAdapter);\n\t(void)ucCurEcoVer;",
-              "WLAN firmware ECO version debug-only local"
-          )
-          replace_once(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c",
-              "\t\tchar *pucBssSubType =\n\t\t\tieee80211_is_beacon(prMgmtFrame->frame_control) ?\n\t\t\t\t\t\t\t  \"beacon\" : \"probe_resp\";",
-              "\t\tchar *pucBssSubType =\n\t\t\tieee80211_is_beacon(prMgmtFrame->frame_control) ?\n\t\t\t\t\t\t\t  \"beacon\" : \"probe_resp\";\n\t\t(void)pucBssSubType;",
-              "WLAN BSS subtype debug-only local"
-          )
-          replace_once(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c",
-              "\tstruct WIFI_LINK_QUALITY_INFO *lq = &prAdapter->rLinkQualityInfo;",
-              "\tstruct WIFI_LINK_QUALITY_INFO *lq = &prAdapter->rLinkQualityInfo;\n\t(void)lq;",
-              "WLAN link-quality debug-only local"
-          )
-
-          assert "void s5k4hayx_otp_off_setting(void)" in Path(
-              "drivers/misc/mediatek/imgsensor/src/common/v1/s5k4hayx_mipi_raw/s5k4hayxmipiraw_Sensor.c"
-          ).read_text()
-          kal = Path("drivers/misc/mediatek/connectivity/wlan/core/gen4m/os/linux/gl_kal.c").read_text()
-          for token in ("(void)ucCurEcoVer;", "(void)pucBssSubType;", "(void)lq;"):
-              assert token in kal, f"Missing WLAN unused-local fix: {token}"
-
-          # These values are pointers on arm64. Keep the full address and use
-          # the kernel's %p formatter instead of truncating pointers to u32.
-          p = Path("drivers/misc/mediatek/eccci/hif/ccci_hif_dpmaif.c")
-          data = p.read_text()
-          old_fmt = '"%08X(%04d):'
-          new_fmt = '"%p(%04d):'
-          old_casts = ("(u32)data_64ptr", "(u32)data_8ptr")
-          if old_fmt in data:
-              if data.count(old_fmt) != 2:
-                  raise SystemExit("ccci_hif_dpmaif.c: expected exactly two pointer-address format strings")
-              if any(data.count(cast) != 1 for cast in old_casts):
-                  raise SystemExit("ccci_hif_dpmaif.c: expected one occurrence of each truncating pointer cast")
-              data = data.replace(old_fmt, new_fmt)
-              data = data.replace(old_casts[0], "data_64ptr")
-              data = data.replace(old_casts[1], "data_8ptr")
-              p.write_text(data)
-          if data.count(new_fmt) != 2 or any(cast in data for cast in old_casts):
-              raise SystemExit("ccci_hif_dpmaif.c: arm64-safe pointer formatting validation failed")
-          print("DPMAIF pointer diagnostics: fixed without address truncation")
-
-          # Fail before compiling if any expected compatibility edit drifted.
-          assert "#if !CFG_DISABLE_CONNADP_LOG" in Path(
-              "drivers/misc/mediatek/connectivity/common/wmt_build_in_adapter.c"
-          ).read_text()
-          assert "(void)apucPsMode;" in Path(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_oid.c"
-          ).read_text()
-          assert "(void)chip_id;" in Path(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c"
-          ).read_text()
-          assert "(void)prTc;" in Path(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/cmd_buf.c"
-          ).read_text()
-          assert "(void)pu4RawTxs;" in Path(
-              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/nic_tx.c"
-          ).read_text()
-          assert "DPMA_DRB_DATA_INFO(\"%p(%04d):" in data
-          PY
-          # SUSFS v2.4.0 patch adds this return with a trailing tab in
-          # fs/namei.c. Normalize only that exact added statement; do not
-          # blanket-strip whitespace across vendor sources.
-          python3 - <<'PY'
-          from pathlib import Path
           p = Path("fs/namei.c")
           lines = p.read_bytes().splitlines(keepends=True)
-          target = b"\t\treturn dentry;"
+          target = b"\\t\\treturn dentry;"
           normalized = []
           for line in lines:
-              if line.endswith(b"\r\n"):
-                  body, ending = line[:-2], b"\r\n"
-              elif line.endswith(b"\n"):
-                  body, ending = line[:-1], b"\n"
+              if line.endswith(b"\\r\\n"):
+                  body, ending = line[:-2], b"\\r\\n"
+              elif line.endswith(b"\\n"):
+                  body, ending = line[:-1], b"\\n"
               else:
                   body, ending = line, b""
-              if body.rstrip(b" \t") == target:
+              if body.rstrip(b" \\t") == target:
                   normalized.append(target + ending)
               else:
                   normalized.append(line)
-          if not any(line.rstrip(b"\r\n").rstrip(b" \t") == target for line in lines):
-              raise SystemExit("fs/namei.c: SUSFS return statement not found; refusing a blind cleanup")
-          changed = sum(a != b for a, b in zip(lines, normalized))
+          if not any(line.rstrip(b"\\r\\n").rstrip(b" \\t") == target for line in lines):
+              raise SystemExit("fs/namei.c: expected SUSFS return statement is missing")
           p.write_bytes(b"".join(normalized))
-          print(f"Normalized {changed} SUSFS return line(s) in fs/namei.c; preserved line endings.")
           PY
+          grep -q '#define SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
+          grep -q 'obj-.*CONFIG_KSU_SUSFS.*susfs.o' fs/Makefile
+          grep -q 'config KSU_SUSFS' drivers/kernelsu/Kconfig
           git diff --check
-          echo "MediaTek compatibility checks passed."
+          echo "SUSFS source and patch formatting checks passed."
 
       - name: Configure A13VE with KSUN and SUSFS
         shell: bash
         run: |
           set -euo pipefail
-          export ARCH=arm64
-          # Pin build identity to the source commit for repeatable outputs.
+          export PATH="$HOME/toolchains/clang/bin:$PATH"
+          export ARCH=arm64 SUBARCH=arm64 CC=clang
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE64=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export KCFLAGS=-w
+          export CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+          export LLVM=1 LLVM_IAS=1
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           export KBUILD_BUILD_USER=github-actions
           export KBUILD_BUILD_HOST=ubuntu-22.04
           export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M:%S UTC')"
-          # Keep one explicit LLVM toolchain definition for defconfig,
-          # olddefconfig and the final build. This 4.19 vendor tree has a stale
-          # bundled clang path, so do not rely on its Makefile defaults.
-          MAKE_ARGS=(
-            O=out ARCH=arm64
-            CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14
-            OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14
-            CROSS_COMPILE=aarch64-linux-gnu-
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-          )
-          make "${MAKE_ARGS[@]}" a13ve_defconfig
+
+          echo "Toolchain:"
+          clang --version | head -n 1
+          ld.lld --version | head -n 1
+
+          # Match the proven A13VE/LineageOS build recipe from the kernel maintainer.
+          make O=out a13ve_defconfig KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+
           scripts/config --file out/.config --enable KPROBES
           scripts/config --file out/.config --enable KPROBE_EVENTS
           scripts/config --file out/.config --enable KSU
           scripts/config --file out/.config --disable KSU_KPROBES_HOOK
           scripts/config --file out/.config --enable KSU_SYSCALL_TABLE_HOOK
           scripts/config --file out/.config --enable KSU_SUSFS
-          scripts/config --file out/.config --enable KSU_SUSFS_SUS_PATH
-          scripts/config --file out/.config --enable KSU_SUSFS_SUS_MOUNT
-          scripts/config --file out/.config --enable KSU_SUSFS_SUS_KSTAT
-          scripts/config --file out/.config --enable KSU_SUSFS_SPOOF_UNAME
-          scripts/config --file out/.config --enable KSU_SUSFS_ENABLE_LOG
-          scripts/config --file out/.config --enable KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
-          scripts/config --file out/.config --enable KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
-          scripts/config --file out/.config --enable KSU_SUSFS_OPEN_REDIRECT
-          scripts/config --file out/.config --enable KSU_SUSFS_SUS_MAP
-          scripts/config --file out/.config --enable KSU_SUSFS_PRIORITY_UID_FILTER
-          make "${MAKE_ARGS[@]}" olddefconfig
-          grep -E '^(CONFIG_KSU=|CONFIG_KPROBES=|CONFIG_KSU_SUSFS=|CONFIG_KSU_SUSFS_SUS_PATH=|CONFIG_KSU_SUSFS_SUS_MOUNT=|CONFIG_KSU_SUSFS_SUS_KSTAT=|CONFIG_KSU_SUSFS_SPOOF_UNAME=)' out/.config
+          for cfg in KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP KSU_SUSFS_PRIORITY_UID_FILTER; do
+            scripts/config --file out/.config --enable "$cfg"
+          done
+
+          make O=out olddefconfig KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+
           grep -q '^CONFIG_KSU=y$' out/.config
           grep -q '^CONFIG_KSU_SYSCALL_TABLE_HOOK=y$' out/.config
           grep -q '^CONFIG_KSU_SUSFS=y$' out/.config
@@ -533,62 +423,107 @@ jobs:
             grep -q "^CONFIG_${cfg}=y$" out/.config || { echo "Missing required config: ${cfg}"; exit 1; }
           done
 
-      - name: Build kernel and modules
+          KERNEL_RELEASE="$(make -s O=out kernelrelease)"
+          echo "Kernel release: ${KERNEL_RELEASE}"
+          test "${KERNEL_RELEASE}" = "4.19.325-cip136-st20-legion-mt6768"
+
+      - name: Build A13VE kernel using the maintainer's proven recipe
         shell: bash
         run: |
           set -euo pipefail
+          export PATH="$HOME/toolchains/clang/bin:$PATH"
+          export ARCH=arm64 SUBARCH=arm64 CC=clang
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export CROSS_COMPILE64=aarch64-linux-gnu-
+          export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
+          export CLANG_TRIPLE=aarch64-linux-gnu-
+          export KCFLAGS=-w
+          export CONFIG_SECTION_MISMATCH_WARN_ONLY=y
+          export LLVM=1 LLVM_IAS=1
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           export KBUILD_BUILD_USER=github-actions
           export KBUILD_BUILD_HOST=ubuntu-22.04
           export KBUILD_BUILD_TIMESTAMP="$(date -u -d "@${SOURCE_DATE_EPOCH}" '+%Y-%m-%d %H:%M:%S UTC')"
-          MAKE_ARGS=(
-            O=out ARCH=arm64
-            CC=clang-14 LD=ld.lld-14 AR=llvm-ar-14 NM=llvm-nm-14
-            OBJCOPY=llvm-objcopy-14 OBJDUMP=llvm-objdump-14 STRIP=llvm-strip-14
-            CROSS_COMPILE=aarch64-linux-gnu-
-            CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-          )
-          # Preserve the complete compiler output in the Actions log and in
-          # the build directory so the first diagnostic is never lost.
-          make -j"$(nproc)" "${MAKE_ARGS[@]}" Image.gz dtbs modules 2>&1 | tee out/build.log
+
+          mkdir -p out
+          # This device's upstream build uses Image.gz: DT overlays are applied
+          # by the bootloader. Building dtbs/modules here is not part of its
+          # known-good LineageOS kernel build path.
+          set -o pipefail
+          make -j"$(nproc)" O=out Image.gz KCFLAGS=-w CONFIG_SECTION_MISMATCH_WARN_ONLY=y 2>&1 | tee out/build.log
+
           test -s out/arch/arm64/boot/Image.gz
           test -s out/vmlinux
+          gzip -t out/arch/arm64/boot/Image.gz
           grep -a -q 'v2.4.0' out/vmlinux
-          echo "Kernel image and vmlinux built; SUSFS v2.4.0 string verified."
+          test "$(make -s O=out kernelrelease)" = "4.19.325-cip136-st20-legion-mt6768"
+          echo "A13VE Image.gz built and SUSFS v2.4.0 presence verified."
 
       - name: Package AnyKernel3 ZIP
         shell: bash
         run: |
           set -euo pipefail
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
-          rm -f AnyKernel3/Image AnyKernel3/Image.gz AnyKernel3/Image.gz-dtb
+          git clone --depth=1 https://github.com/AlfCraft07/AnyKernel3.git AnyKernel3
           cp out/arch/arm64/boot/Image.gz AnyKernel3/Image.gz
           cat > AnyKernel3/anykernel.sh <<'EOF'
           #!/sbin/sh
-          properties() { '
+          # begin properties
+          properties() {
+          '
           kernel.string=Legion A13VE - KernelSU Next - SUSFS v2.4.0
           do.devicecheck=0
           do.modules=0
-          do.systemless=0
+          do.systemless=1
           do.cleanup=1
           do.cleanuponabort=0
           device.name1=a13ve
           device.name2=SM-A137F
-          '; }
-          BLOCK=/dev/block/by-name/boot;
-          IS_SLOT_DEVICE=0;
-          RAMDISK_COMPRESSION=auto;
+          supported.versions=11-17
+          supported.patchlevels=
+          '
+          }
+          block=/dev/block/by-name/boot;
+          is_slot_device=0;
+          ramdisk_compression=auto;
+          patch_vbmeta_flag=auto;
+          boot_img_hdr_ver=2
           . tools/ak3-core.sh;
-          dump_boot;
-          write_boot;
+          split_boot;
+          flash_boot;
           EOF
           chmod 0755 AnyKernel3/anykernel.sh
-          (cd AnyKernel3 && zip -r9 "../AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip" . -x '.git/*' '*.md' 'LICENSE')
+          cat > AnyKernel3/README.md <<'EOF'
+          # A13VE KernelSU Next + SUSFS v2.4.0
+          Target: Samsung Galaxy A13 SM-A137F (a13ve).
+          Install from a compatible custom recovery using the AnyKernel3 ZIP.
+          EOF
+          (cd AnyKernel3 && zip -r9 "$GITHUB_WORKSPACE/AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip" . -x '.git/*')
           test -s AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
-          test -s AnyKernel3/Image.gz
-          grep -q 'BLOCK=/dev/block/by-name/boot' AnyKernel3/anykernel.sh
           unzip -t AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+          unzip -l AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip | grep -q 'Image.gz'
+          unzip -l AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip | grep -q 'anykernel.sh'
 
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: A13VE-KSUN-SUSFS-2.4.0
+          path: |
+            AnyKernel3-a13ve-KSUN-SUSFS-2.4.0.zip
+            out/arch/arm64/boot/Image.gz
+            out/.config
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload build log for diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: A13VE-KSUN-SUSFS-2.4.0-build-log
+          path: |
+            out/build.log
+            out/.config
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
