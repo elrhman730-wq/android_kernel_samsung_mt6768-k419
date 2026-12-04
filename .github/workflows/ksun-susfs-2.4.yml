@@ -163,7 +163,7 @@ jobs:
           replace_once(
               "include/linux/pid.h",
               "extern struct pid *find_get_pid(int nr);",
-              "extern struct pid *find_get_pid(int nr);\\n"
+              "extern struct pid *find_get_pid(int nr);\n"
               "extern struct pid *pidfd_get_pid(int fd, unsigned int *flags);"
           )
 
@@ -171,33 +171,33 @@ jobs:
           # but its declaration and !FS_ENCRYPTION stub are missing in this tree.
           replace_once(
               "include/linux/fscrypt.h",
-              "const char *fscrypt_get_symlink(struct inode *inode, const void *caddr,\\n"
-              "\\t\\t\\t\\tunsigned int max_size,\\n"
-              "\\t\\t\\t\\tstruct delayed_call *done);",
-              "const char *fscrypt_get_symlink(struct inode *inode, const void *caddr,\\n"
-              "\\t\\t\\t\\tunsigned int max_size,\\n"
-              "\\t\\t\\t\\tstruct delayed_call *done);\\n"
+              "const char *fscrypt_get_symlink(struct inode *inode, const void *caddr,\n"
+              "\t\t\t\tunsigned int max_size,\n"
+              "\t\t\t\tstruct delayed_call *done);",
+              "const char *fscrypt_get_symlink(struct inode *inode, const void *caddr,\n"
+              "\t\t\t\tunsigned int max_size,\n"
+              "\t\t\t\tstruct delayed_call *done);\n"
               "int fscrypt_symlink_getattr(const struct path *path, struct kstat *stat);"
           )
           replace_once(
               "include/linux/fscrypt.h",
-              "static inline const char *fscrypt_get_symlink(struct inode *inode,\\n"
-              "\\t\\t\\t\\t\\t      const void *caddr,\\n"
-              "\\t\\t\\t\\t\\t      unsigned int max_size,\\n"
-              "\\t\\t\\t\\t\\t      struct delayed_call *done)\\n"
-              "{\\n"
-              "\\treturn ERR_PTR(-EOPNOTSUPP);\\n"
+              "static inline const char *fscrypt_get_symlink(struct inode *inode,\n"
+              "\t\t\t\t\t      const void *caddr,\n"
+              "\t\t\t\t\t      unsigned int max_size,\n"
+              "\t\t\t\t\t      struct delayed_call *done)\n"
+              "{\n"
+              "\treturn ERR_PTR(-EOPNOTSUPP);\n"
               "}",
-              "static inline const char *fscrypt_get_symlink(struct inode *inode,\\n"
-              "\\t\\t\\t\\t\\t      const void *caddr,\\n"
-              "\\t\\t\\t\\t\\t      unsigned int max_size,\\n"
-              "\\t\\t\\t\\t\\t      struct delayed_call *done)\\n"
-              "{\\n"
-              "\\treturn ERR_PTR(-EOPNOTSUPP);\\n"
-              "}\\n"
-              "static inline int fscrypt_symlink_getattr(const struct path *path, struct kstat *stat)\\n"
-              "{\\n"
-              "\\treturn -EOPNOTSUPP;\\n"
+              "static inline const char *fscrypt_get_symlink(struct inode *inode,\n"
+              "\t\t\t\t\t      const void *caddr,\n"
+              "\t\t\t\t\t      unsigned int max_size,\n"
+              "\t\t\t\t\t      struct delayed_call *done)\n"
+              "{\n"
+              "\treturn ERR_PTR(-EOPNOTSUPP);\n"
+              "}\n"
+              "static inline int fscrypt_symlink_getattr(const struct path *path, struct kstat *stat)\n"
+              "{\n"
+              "\treturn -EOPNOTSUPP;\n"
               "}"
           )
 
@@ -206,12 +206,12 @@ jobs:
           replace_once(
               "mm/rmap.c",
               "void page_unlock_anon_vma_read(struct anon_vma *anon_vma)",
-              "static struct anon_vma *page_lock_anon_vma_read_rwc(\\n"
-              "\\t\\tstruct page *page, struct rmap_walk_control *rwc)\\n"
-              "{\\n"
-              "\\t(void)rwc;\\n"
-              "\\treturn page_lock_anon_vma_read(page);\\n"
-              "}\\n\\n"
+              "static struct anon_vma *page_lock_anon_vma_read_rwc(\n"
+              "\t\tstruct page *page, struct rmap_walk_control *rwc)\n"
+              "{\n"
+              "\t(void)rwc;\n"
+              "\treturn page_lock_anon_vma_read(page);\n"
+              "}\n\n"
               "void page_unlock_anon_vma_read(struct anon_vma *anon_vma)"
           )
           p = Path("mm/rmap.c")
