@@ -1,6 +1,4 @@
 #include <linux/compiler.h>
-#include <linux/workqueue.h>
-extern struct work_struct susfs_extra_works;
 #include <linux/version.h>
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
 #include <linux/sched/signal.h>
@@ -73,7 +71,6 @@ int ksu_handle_setresuid(uid_t old_uid, uid_t new_uid)
 
     // Handle kernel umount
     ksu_handle_umount(old_uid, new_uid);
-	schedule_work(&susfs_extra_works);
 
     return 0;
 }
