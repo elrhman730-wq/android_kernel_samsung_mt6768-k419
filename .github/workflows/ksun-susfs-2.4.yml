@@ -65,12 +65,12 @@ jobs:
           p = Path("KernelSU-Next/kernel/hook/setuid_hook.c")
           s = p.read_text()
           if "extern struct work_struct susfs_extra_works;" not in s:
-              s = "#include <linux/workqueue.h>\\nextern struct work_struct susfs_extra_works;\\n" + s
+              s = "#include <linux/workqueue.h>\nextern struct work_struct susfs_extra_works;\n" + s
           needle = "ksu_handle_umount(old_uid, new_uid);"
           if "schedule_work(&susfs_extra_works);" not in s:
               if needle not in s:
                   raise SystemExit("KSUN setuid hook insertion point not found")
-              s = s.replace(needle, needle + "\\n    schedule_work(&susfs_extra_works);", 1)
+              s = s.replace(needle, needle + "\n    schedule_work(&susfs_extra_works);", 1)
           p.write_text(s)
           PY
 
