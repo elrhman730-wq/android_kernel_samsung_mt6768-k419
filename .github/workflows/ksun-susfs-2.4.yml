@@ -51,11 +51,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PATCH_URL="https://raw.githubusercontent.com/JackA1ltman/NonGKI_Kernel_Build_2nd/6b99f9104903d6ba7d785210df5f7b4ecce27308/Patches/Patch/susfs_patch_to_4.19.patch"
-          curl -fL --retry 3 "$PATCH_URL" -o /tmp/susfs-4.19-v2.4.0.patch
-          grep -q 'SUSFS_VERSION "v2.4.0"' /tmp/susfs-4.19-v2.4.0.patch
-          git apply --check /tmp/susfs-4.19-v2.4.0.patch
-          git apply --whitespace=nowarn /tmp/susfs-4.19-v2.4.0.patch
+          PATCH_FILE="patches/susfs-4.19-v2.4.0.patch"
+          test -s "$PATCH_FILE"
+          grep -q 'SUSFS_VERSION "v2.4.0"' "$PATCH_FILE"
+          git apply --check "$PATCH_FILE"
+          git apply --whitespace=nowarn "$PATCH_FILE"
           test -f fs/susfs.c
           test -f include/linux/susfs.h
           test -f include/linux/susfs_def.h
