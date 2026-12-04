@@ -103,8 +103,31 @@ jobs:
                   raise SystemExit("fs_context mount allocation insertion point is not unique")
               s = s.replace(needle, replacement, 1)
           p.write_text(s)
+
+          # The vendor file layout differs from upstream 4.19. The SUSFS patch's
+          # fuzzy hunk can land this flag at the wrong copy_flags-like statement.
+          # Normalize it, then add it only inside copy_mnt_ns(), where copy_flags
+          # is declared and consumed by copy_tree().
+          p = Path("fs/namespace.c")
+          s = p.read_text()
+          s = s.replace("\\tcopy_flags |= CL_COPY_MNT_NS;\\n", "")
+          start = s.find("struct mnt_namespace *copy_mnt_ns(")
+          if start < 0:
+              raise SystemExit("copy_mnt_ns() not found")
+          end = s.find("\\n}", start)
+          if end < 0:
+              raise SystemExit("copy_mnt_ns() end not found")
+          body = s[start:end]
+          anchor = "\\t\\tcopy_flags |= CL_SHARED_TO_SLAVE | CL_UNPRIVILEGED;\\n"
+          if "copy_flags |= CL_COPY_MNT_NS;" not in body:
+              if body.count(anchor) != 1:
+                  raise SystemExit("copy_mnt_ns() SUSFS flag insertion point is not unique")
+              body = body.replace(anchor, anchor + "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\\n\\tcopy_flags |= CL_COPY_MNT_NS;\\n#endif\\n", 1)
+          s = s[:start] + body + s[end:]
+          p.write_text(s)
           PY
           grep -q 'susfs_alloc_non_unshare_ksu_vfsmnt(fc->source ?: "none")' fs/namespace.c
+          grep -q -A2 'copy_flags |= CL_SHARED_TO_SLAVE | CL_UNPRIVILEGED;' fs/namespace.c
           test -f fs/susfs.c
           test -f include/linux/susfs.h
           test -f include/linux/susfs_def.h
@@ -244,7 +267,19 @@ jobs:
                               ".anon_lock = page_lock_anon_vma_read_rwc,")
           p.write_text(data)
 
-          # Ensure all three compatibility fixes actually landed.
+          # struct cred::usage is atomic_long_t in this 4.19 tree; use the
+          # matching atomic_long helper rather than atomic_inc_not_zero(atomic_t *).
+          p = Path("kernel/cred.c")
+          data = p.read_text()
+          wrong = "atomic_inc_not_zero(&((struct cred *)cred)->usage)"
+          right = "atomic_long_inc_not_zero(&((struct cred *)cred)->usage)"
+          if right not in data:
+              if data.count(wrong) != 1:
+                  raise SystemExit("kernel/cred.c: expected exactly one get_task_cred atomic refcount call")
+              p.write_text(data.replace(wrong, right, 1))
+
+          # Ensure all compatibility fixes actually landed.
+          assert right in Path("kernel/cred.c").read_text()
           assert "pidfd_get_pid(int fd, unsigned int *flags)" in Path("include/linux/pid.h").read_text()
           assert "int fscrypt_symlink_getattr(const struct path *path, struct kstat *stat);" in Path("include/linux/fscrypt.h").read_text()
           assert ".anon_lock = page_lock_anon_vma_read_rwc," in Path("mm/rmap.c").read_text()
