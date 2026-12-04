@@ -86,8 +86,10 @@ jobs:
           PATCH_FILE="patches/susfs-4.19-v2.4.0.patch"
           test -s "$PATCH_FILE"
           grep -q 'SUSFS_VERSION "v2.4.0"' "$PATCH_FILE"
-          git apply --check "$PATCH_FILE"
-          git apply --whitespace=nowarn "$PATCH_FILE"
+          # This vendor 4.19 tree has local edits compared with upstream patch context.
+          # GNU patch can relocate/fuzz context while still rejecting any unapplied hunk.
+          patch --batch --forward --fuzz=5 -p1 < "$PATCH_FILE"
+          ! find . -type f -name '*.rej' -print -quit | grep -q .
           test -f fs/susfs.c
           test -f include/linux/susfs.h
           test -f include/linux/susfs_def.h
