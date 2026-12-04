@@ -362,6 +362,15 @@ jobs:
               "WLAN chip_id debug-only reference"
           )
 
+          # cmd_buf.c uses this queue-status pointer only in DBGLOG. Since
+          # non-debug builds compile the logging arguments away, mark it used.
+          replace_once(
+              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/cmd_buf.c",
+              "\t\tstruct TX_TCQ_STATUS *prTc = &prAdapter->rTxCtrl.rTc;",
+              "\t\tstruct TX_TCQ_STATUS *prTc = &prAdapter->rTxCtrl.rTc;\n\t\t(void)prTc;",
+              "WLAN command-buffer debug-only TX queue status"
+          )
+
           # Raw TX status words are used only by DBGLOG arguments. Those
           # arguments disappear in non-debug builds; mark the local as used
           # without changing the diagnostic code path.
@@ -401,6 +410,9 @@ jobs:
           ).read_text()
           assert "(void)chip_id;" in Path(
               "drivers/misc/mediatek/connectivity/wlan/core/gen4m/common/wlan_lib.c"
+          ).read_text()
+          assert "(void)prTc;" in Path(
+              "drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/cmd_buf.c"
           ).read_text()
           assert "(void)pu4RawTxs;" in Path(
               "drivers/misc/mediatek/connectivity/wlan/core/gen4m/nic/nic_tx.c"
