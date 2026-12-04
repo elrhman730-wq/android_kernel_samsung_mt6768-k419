@@ -92,7 +92,7 @@ jobs:
           test -f include/linux/susfs.h
           test -f include/linux/susfs_def.h
           ! find . -type f -name '*.rej' -print -quit | grep -q .
-          grep -q 'SUSFS_VERSION "v2.4.0"' fs/susfs.c
+          grep -q '#define SUSFS_VERSION "v2.4.0"' include/linux/susfs.h
           echo "SUSFS v2.4.0 patch applied cleanly."
 
       - name: Add SUSFS Kconfig options for the legacy driver
