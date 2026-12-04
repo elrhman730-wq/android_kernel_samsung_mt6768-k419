@@ -284,6 +284,29 @@ jobs:
           if data.count(right) < 2:
               raise SystemExit("kernel/cred.c: both get_task_cred branches must use atomic_long_inc_not_zero")
 
+          # Avoid collision with the kernel array_size(a, b) macro in this vendor AEE file.
+          p = Path("drivers/misc/mediatek/aee/mrdump/mboot_params.c")
+          data = p.read_text()
+          old = "#define array_size(x) (sizeof(x) / sizeof((x)[0]))"
+          if old in data:
+              data = data.replace(old + chr(10), "", 1)
+              data = data.replace("array_size(", "ARRAY_SIZE(")
+              p.write_text(data)
+          if "array_size(" in data:
+              raise SystemExit("mboot_params.c: conflicting array_size macro/use remains")
+
+          # Match this tree API: vb2_prepare_buf(queue, media_device, buffer).
+          p = Path("drivers/media/v4l2-core/v4l2-mem2mem.c")
+          data = p.read_text()
+          old = "vb2_prepare_buf(vq, buf, NULL)"
+          new = "vb2_prepare_buf(vq, vdev->v4l2_dev->mdev, buf)"
+          if old in data:
+              if data.count(old) != 1:
+                  raise SystemExit("v4l2-mem2mem.c: expected one vb2_prepare_buf call")
+              data = data.replace(old, new, 1)
+              p.write_text(data)
+          if new not in data:
+              raise SystemExit("v4l2-mem2mem.c: corrected vb2_prepare_buf call missing")
           # Ensure all compatibility fixes actually landed.
           assert right in Path("kernel/cred.c").read_text()
           assert "pidfd_get_pid(int fd, unsigned int *flags)" in Path("include/linux/pid.h").read_text()
